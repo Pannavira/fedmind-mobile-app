@@ -14,10 +14,7 @@ import 'package:fedmind_mobile_app/presentation/widgets/risk_badge.dart';
 class ScreeningHistoryScreen extends StatefulWidget {
   final bool isTab;
 
-  const ScreeningHistoryScreen({
-    super.key,
-    this.isTab = false,
-  });
+  const ScreeningHistoryScreen({super.key, this.isTab = false});
 
   @override
   State<ScreeningHistoryScreen> createState() => _ScreeningHistoryScreenState();
@@ -316,8 +313,9 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
                                         content: Text(
                                           'Data ${ext.toUpperCase()} (${loadedRecords.length} sesi) disalin ke Clipboard.',
                                         ),
-                                        backgroundColor:
-                                            const Color(0xFF0D9488),
+                                        backgroundColor: const Color(
+                                          0xFF0D9488,
+                                        ),
                                       ),
                                     );
                                   },
@@ -332,23 +330,25 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
                               backgroundColor: const Color(0xFF0D9488),
                               foregroundColor: Colors.white,
                             ),
-                            onPressed: (isLoading ||
+                            onPressed:
+                                (isLoading ||
                                     isSavingFile ||
                                     loadedRecords.isEmpty)
                                 ? null
                                 : () async {
-                                    final sheetNavigator =
-                                        Navigator.of(sheetCtx);
-                                    final messenger =
-                                        ScaffoldMessenger.of(context);
+                                    final sheetNavigator = Navigator.of(
+                                      sheetCtx,
+                                    );
+                                    final messenger = ScaffoldMessenger.of(
+                                      context,
+                                    );
                                     setModalState(() => isSavingFile = true);
                                     try {
                                       final file =
-                                          await ValidationExportService
-                                              .saveExportToAppDocuments(
-                                        content: exportContent,
-                                        extension: ext,
-                                      );
+                                          await ValidationExportService.saveExportToAppDocuments(
+                                            content: exportContent,
+                                            extension: ext,
+                                          );
                                       if (!mounted) return;
                                       sheetNavigator.pop();
                                       messenger.showSnackBar(
@@ -356,8 +356,9 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
                                           content: Text(
                                             'Tersimpan di: ${file.path}',
                                           ),
-                                          backgroundColor:
-                                              const Color(0xFF0D9488),
+                                          backgroundColor: const Color(
+                                            0xFF0D9488,
+                                          ),
                                         ),
                                       );
                                     } catch (e) {
@@ -366,8 +367,9 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
                                       messenger.showSnackBar(
                                         SnackBar(
                                           content: Text('Gagal ekspor: $e'),
-                                          backgroundColor:
-                                              const Color(0xFFDC2626),
+                                          backgroundColor: const Color(
+                                            0xFFDC2626,
+                                          ),
                                         ),
                                       );
                                     }
@@ -532,10 +534,7 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
           children: [
             Text(
               'Riwayat Pemeriksaan',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
-              ),
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
             ),
             Text(
               'Daftar Pasien & Status Verifikasi Model',
@@ -682,9 +681,7 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
             ),
             const Divider(color: Color(0xFFE2E8F0), height: 1),
             _buildValidationSummaryBanner(provider),
-            Expanded(
-              child: _buildBody(provider),
-            ),
+            Expanded(child: _buildBody(provider)),
           ],
         ),
       ),
@@ -742,7 +739,8 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
 
     final query = _searchController.text.trim().toLowerCase();
     final filtered = provider.historyItems.where((item) {
-      final matchesQuery = query.isEmpty ||
+      final matchesQuery =
+          query.isEmpty ||
           item.participantId.toLowerCase().contains(query) ||
           item.screeningId.toLowerCase().contains(query);
 
@@ -941,9 +939,7 @@ class _ScreeningHistoryScreenState extends State<ScreeningHistoryScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              verified
-                  ? Icons.verified_rounded
-                  : Icons.hourglass_top_rounded,
+              verified ? Icons.verified_rounded : Icons.hourglass_top_rounded,
               size: 11,
               color: verified
                   ? const Color(0xFF047857)

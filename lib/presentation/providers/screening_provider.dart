@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import '../../core/services/fl_local_dataset_store.dart';
 import '../../core/services/local_preprocessing_service.dart';
 import '../../core/services/local_storage_service.dart';
 import '../../core/services/multimodal_extractor_service.dart';
@@ -10,8 +11,12 @@ import '../../data/repositories/screening_repository.dart';
 
 class ScreeningProvider extends ChangeNotifier {
   final ScreeningRepository repository;
+  final FlLocalDatasetStore? flDatasetStore;
 
-  ScreeningProvider({required this.repository});
+  ScreeningProvider({
+    required this.repository,
+    this.flDatasetStore,
+  });
 
   // --- Health & Diagnostic State ---
   bool _isCheckingHealth = false;
@@ -306,6 +311,32 @@ class ScreeningProvider extends ChangeNotifier {
           );
         }
 
+        // Simpan vektor laten 384D secara terpisah ke penyimpanan FL lokal (non-simulasi)
+        final aLat = repository.localInferenceService.lastAudioLatent;
+        final vLat = repository.localInferenceService.lastVisualLatent;
+        final tLat = repository.localInferenceService.lastTextLatent;
+        if (flDatasetStore != null &&
+            aLat != null &&
+            vLat != null &&
+            tLat != null &&
+            aLat.length == 128 &&
+            vLat.length == 128 &&
+            tLat.length == 128) {
+          try {
+            await flDatasetStore!.saveLatents(
+              screeningId: result.screeningId,
+              audioLatent: aLat,
+              visualLatent: vLat,
+              textLatent: tLat,
+              isSimulation: false,
+            );
+          } catch (e) {
+            debugPrint(
+              '[SCREENING_PROVIDER] Warning: Failed to persist FL latents: $e',
+            );
+          }
+        }
+
         // Catat di riwayat memori agar langsung muncul di daftar pemeriksaan
         _historyItems
             .removeWhere((item) => item.screeningId == result.screeningId);
@@ -360,6 +391,23 @@ class ScreeningProvider extends ChangeNotifier {
         videoPath: videoPath,
       );
 
+      // Kaitkan ground-truth PHQ-8 dan status kelayakan ke sampel laten FL lokal
+      if (flDatasetStore != null && !updatedScreening.isSimulation) {
+        try {
+          final isArtifact =
+              verification.concordanceStatus.toLowerCase() == 'artifact';
+          await flDatasetStore!.attachClinicalLabel(
+            screeningId: updatedScreening.screeningId,
+            groundTruthPhq8: verification.groundTruthPhq8,
+            includeInFl: !isArtifact && verification.includeInFlTraining,
+          );
+        } catch (e) {
+          debugPrint(
+            '[SCREENING_PROVIDER] Warning: Failed to attach FL clinical label: $e',
+          );
+        }
+      }
+
       final idx = _historyItems.indexWhere(
         (item) => item.screeningId == updatedScreening.screeningId,
       );
@@ -368,6 +416,7 @@ class ScreeningProvider extends ChangeNotifier {
           isVerified: verification.isVerified,
           concordanceStatus: verification.concordanceStatus,
           groundTruthPhq8: verification.groundTruthPhq8,
+          includeInFlTraining: verification.includeInFlTraining,
         );
       } else {
         _historyItems.insert(
@@ -390,6 +439,8 @@ class ScreeningProvider extends ChangeNotifier {
             isVerified: verification.isVerified,
             concordanceStatus: verification.concordanceStatus,
             groundTruthPhq8: verification.groundTruthPhq8,
+            includeInFlTraining: verification.includeInFlTraining,
+            sessionType: updatedScreening.sessionType,
           ),
         );
         _totalHistory = _historyItems.length;
@@ -496,6 +547,11 @@ class ScreeningProvider extends ChangeNotifier {
     try {
       final success = await repository.deleteLocalScreening(screeningId);
       if (success) {
+        if (flDatasetStore != null) {
+          try {
+            await flDatasetStore!.deleteSample(screeningId);
+          } catch (_) {}
+        }
         _historyItems.removeWhere((item) => item.screeningId == screeningId);
         _localScreeningCache.remove(screeningId);
         _localInspectionCache.remove(screeningId);

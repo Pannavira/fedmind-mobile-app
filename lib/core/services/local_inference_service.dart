@@ -1,13 +1,15 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 
 import '../../data/models/multimodal_inspection_models.dart';
 import '../../data/models/screening_models.dart';
 import '../constants/clinical_constants.dart';
+import 'fl_model_storage_service.dart';
 import 'local_preprocessing_service.dart';
 import 'on_device_mentalbert_service.dart';
 import 'onnx_asset_loader.dart';
@@ -15,6 +17,10 @@ import 'onnx_asset_loader.dart';
 class LocalInferenceService {
   final LocalPreprocessingService _preprocessor = LocalPreprocessingService();
   final OnnxRuntime _ort = OnnxRuntime();
+  final FlModelStorageService _flModelStorage;
+
+  LocalInferenceService({FlModelStorageService? flModelStorage})
+      : _flModelStorage = flModelStorage ?? FlModelStorageService();
 
   OrtSession? _mainSession;
   OrtSession? _regSession;
@@ -52,6 +58,21 @@ class LocalInferenceService {
   double _lastTextLatentNorm = 1.0;
   double get lastTextLatentNorm => _lastTextLatentNorm;
 
+  List<double>? _lastAudioLatent;
+  List<double>? get lastAudioLatent => _lastAudioLatent;
+
+  List<double>? _lastVisualLatent;
+  List<double>? get lastVisualLatent => _lastVisualLatent;
+
+  List<double>? _lastTextLatent;
+  List<double>? get lastTextLatent => _lastTextLatent;
+
+  int _activeFlRound = 0;
+  int get activeFlRound => _activeFlRound;
+
+  String? _activeFlModelVersion;
+  String? get activeFlModelVersion => _activeFlModelVersion;
+
   bool _isInitialized = false;
   bool get isInitialized => _isInitialized;
 
@@ -80,15 +101,41 @@ class LocalInferenceService {
     // 1. Inisialisasi Preprocessor sesuai varian
     await _preprocessor.initialize(variant);
 
-    // 2. Inisialisasi Sesi ONNX (Multimodal Fusion + Shapley Regressor + MentalBERT INT4)
-    _mainSession = await OnnxAssetLoader.createSessionFromAsset(
-      _ort,
-      variant.modelAssetPath,
-    );
-    _regSession = await OnnxAssetLoader.createSessionFromAsset(
-      _ort,
-      variant.regressorAssetPath,
-    );
+    // 2. Inisialisasi Sesi ONNX (prioritaskan bundel model FL terbaru jika sudah diunduh)
+    FlActiveModelBundle? activeFlBundle;
+    if (!kIsWeb) {
+      try {
+        activeFlBundle = await _flModelStorage.getActiveBundle();
+      } catch (e) {
+        debugPrint('[LocalInference] Info cek bundel FL lokal dilewati: $e');
+        activeFlBundle = null;
+      }
+    }
+
+    String xaiStr;
+    if (activeFlBundle != null && activeFlBundle.filesExistSync()) {
+      _mainSession = await _ort.createSession(activeFlBundle.clientOnnxPath);
+      _regSession = await _ort.createSession(activeFlBundle.regressorOnnxPath);
+      xaiStr = await File(activeFlBundle.xaiBaselinePath).readAsString();
+      _activeFlRound = activeFlBundle.roundId;
+      _activeFlModelVersion = activeFlBundle.modelVersion;
+      debugPrint(
+        '[LocalInference] Menggunakan model global FL Ronde #${activeFlBundle.roundId} (${activeFlBundle.modelVersion})',
+      );
+    } else {
+      _mainSession = await OnnxAssetLoader.createSessionFromAsset(
+        _ort,
+        variant.modelAssetPath,
+      );
+      _regSession = await OnnxAssetLoader.createSessionFromAsset(
+        _ort,
+        variant.regressorAssetPath,
+      );
+      xaiStr = await rootBundle.loadString(variant.xaiBaselineAssetPath);
+      _activeFlRound = 0;
+      _activeFlModelVersion = null;
+    }
+
     try {
       await OnDeviceMentalBertService.initialize();
     } catch (e) {
@@ -96,7 +143,6 @@ class LocalInferenceService {
     }
 
     // 3. Memuat Baseline Laten XAI
-    final xaiStr = await rootBundle.loadString(variant.xaiBaselineAssetPath);
     final xaiData = json.decode(xaiStr) as Map<String, dynamic>;
 
     _v000Baseline =
@@ -251,6 +297,9 @@ class LocalInferenceService {
       _lastAudioLatentNorm = calcL2Norm(aIList);
       _lastVisualLatentNorm = calcL2Norm(vIList);
       _lastTextLatentNorm = calcL2Norm(tIList);
+      _lastAudioLatent = List<double>.unmodifiable(aIList);
+      _lastVisualLatent = List<double>.unmodifiable(vIList);
+      _lastTextLatent = List<double>.unmodifiable(tIList);
 
       _lastCoalitionScores = [
         CoalitionStepScore(
@@ -487,6 +536,12 @@ class LocalInferenceService {
       'Missing ONNX output for $label. Tried $candidateNames, '
       'available keys: ${outputs.keys.toList()}',
     );
+  }
+
+  /// Memuat ulang sesi ONNX secara langsung menggunakan bundel model global FL terbaru.
+  Future<void> reloadWithFlBundle(FlActiveModelBundle bundle) async {
+    await dispose();
+    await initialize();
   }
 
   /// Menutup sesi ONNX ketika tidak lagi digunakan

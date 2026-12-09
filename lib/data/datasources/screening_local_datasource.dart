@@ -222,10 +222,12 @@ class ScreeningLocalDataSource {
 
     return maps.map((row) {
       ClinicalVerificationData? verification;
+      String? sessionType;
       final fullJsonStr = row['full_result_json'] as String?;
       if (fullJsonStr != null && fullJsonStr.isNotEmpty) {
         try {
           final decoded = jsonDecode(fullJsonStr) as Map<String, dynamic>;
+          sessionType = decoded['session_type'] as String?;
           if (decoded['clinical_verification'] != null) {
             verification = ClinicalVerificationData.fromJson(
               decoded['clinical_verification'] as Map<String, dynamic>,
@@ -247,6 +249,8 @@ class ScreeningLocalDataSource {
         isVerified: verification?.isVerified ?? false,
         concordanceStatus: verification?.concordanceStatus,
         groundTruthPhq8: verification?.groundTruthPhq8,
+        includeInFlTraining: verification?.includeInFlTraining,
+        sessionType: sessionType,
       );
     }).toList();
   }

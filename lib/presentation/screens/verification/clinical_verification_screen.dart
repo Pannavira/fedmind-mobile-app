@@ -110,6 +110,7 @@ class _ClinicalVerificationScreenState
   late bool _visualPlausible;
   late bool _audioPlausible;
   late bool _textPlausible;
+  late bool _includeInFlTraining;
   late bool _isVerified;
   bool _isSaving = false;
 
@@ -146,6 +147,8 @@ class _ClinicalVerificationScreenState
         (widget.screening.qualityFlags?.poorAudioQuality != true);
     _textPlausible = ver?.textPlausible ??
         (widget.screening.qualityFlags?.lowTextInformation != true);
+    _includeInFlTraining =
+        ver?.includeInFlTraining ?? (_concordanceStatus != 'artifact');
 
     final existingRole = ver?.validatorRole;
     _validatorRole =
@@ -289,6 +292,9 @@ class _ClinicalVerificationScreenState
       phq8ItemScores: phqMap,
       validatorName: valName,
       validatorRole: _validatorRole,
+      includeInFlTraining: !widget.screening.isSimulation &&
+          _concordanceStatus != 'artifact' &&
+          _includeInFlTraining,
     );
 
     final ok = await provider.saveClinicalVerification(
@@ -905,6 +911,12 @@ P (Rencana Lanjutan): ${_soapPlanCtrl.text.trim()}
               ),
             ),
             const SizedBox(height: 20),
+
+            // 3B. PARTISIPASI PELATIHAN LOKAL FEDERATED LEARNING (NON-SIMULASI)
+            if (!isSim) ...[
+              _buildFlParticipationCard(),
+              const SizedBox(height: 18),
+            ],
 
             // 4. TOMBOL SIMPAN KE REKAM MEDIS
             if (isSim)
@@ -1571,6 +1583,100 @@ P (Rencana Lanjutan): ${_soapPlanCtrl.text.trim()}
                 ),
                 contentPadding: const EdgeInsets.symmetric(vertical: 6),
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Opsi keikutsertaan kasus terverifikasi ini ke dalam pelatihan lokal Federated Learning
+  Widget _buildFlParticipationCard() {
+    final isArtifact = _concordanceStatus == 'artifact';
+    final effectiveIncluded = !isArtifact && _includeInFlTraining;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: effectiveIncluded
+              ? const Color(0xFF99F6E4)
+              : const Color(0xFFE2E8F0),
+          width: 1.2,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x060F172A),
+            blurRadius: 12,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: isArtifact ? const Color(0xFFFFFBEB) : _softMintBg,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  Icons.device_hub_rounded,
+                  size: 18,
+                  color: isArtifact ? const Color(0xFFD97706) : _brandTealDark,
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Partisipasi Federated Learning (On-Device)',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: _textPrimary,
+                      ),
+                    ),
+                    SizedBox(height: 1),
+                    Text(
+                      'Gunakan skor PHQ-8 ahli ini untuk melatih bobot lokal',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: _textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: effectiveIncluded,
+                activeThumbColor: _brandTealDark,
+                onChanged: isArtifact
+                    ? null
+                    : (val) {
+                        setState(() {
+                          _includeInFlTraining = val;
+                        });
+                      },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            isArtifact
+                ? 'Otomatis dikecualikan karena kualitas rekaman ditandai sebagai artifak.'
+                : 'Privasi terjaga: hanya pembaruan bobot (ΔW) yang disinkronkan ke server FL — rekaman video, audio, dan identitas pasien tetap lokal.',
+            style: TextStyle(
+              fontSize: 11,
+              color: isArtifact ? const Color(0xFFB45309) : _textMuted,
+              height: 1.38,
             ),
           ),
         ],

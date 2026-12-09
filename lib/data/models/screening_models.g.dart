@@ -203,6 +203,7 @@ ClinicalVerificationData _$ClinicalVerificationDataFromJson(
   ),
   validatorName: json['validator_name'] as String?,
   validatorRole: json['validator_role'] as String?,
+  includeInFlTraining: json['include_in_fl_training'] as bool?,
 );
 
 Map<String, dynamic> _$ClinicalVerificationDataToJson(
@@ -224,6 +225,7 @@ Map<String, dynamic> _$ClinicalVerificationDataToJson(
   'phq8_item_scores': instance.phq8ItemScores,
   'validator_name': instance.validatorName,
   'validator_role': instance.validatorRole,
+  'include_in_fl_training': instance.includeInFlTraining,
 };
 
 ScreeningResponse _$ScreeningResponseFromJson(
@@ -302,6 +304,8 @@ ScreeningSummaryItem _$ScreeningSummaryItemFromJson(
   isVerified: json['isVerified'] as bool? ?? false,
   concordanceStatus: json['concordance_status'] as String?,
   groundTruthPhq8: (json['ground_truth_phq8'] as num?)?.toDouble(),
+  includeInFlTraining: json['include_in_fl_training'] as bool?,
+  sessionType: json['session_type'] as String?,
 );
 
 Map<String, dynamic> _$ScreeningSummaryItemToJson(
@@ -319,6 +323,8 @@ Map<String, dynamic> _$ScreeningSummaryItemToJson(
   'isVerified': instance.isVerified,
   'concordance_status': instance.concordanceStatus,
   'ground_truth_phq8': instance.groundTruthPhq8,
+  'include_in_fl_training': instance.includeInFlTraining,
+  'session_type': instance.sessionType,
 };
 
 ScreeningListResponse _$ScreeningListResponseFromJson(

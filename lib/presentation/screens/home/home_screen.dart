@@ -4,7 +4,10 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:fedmind_mobile_app/core/constants/clinical_constants.dart';
 import 'package:fedmind_mobile_app/core/services/local_preprocessing_service.dart';
+import 'package:fedmind_mobile_app/data/models/federated_learning_models.dart';
+import 'package:fedmind_mobile_app/presentation/providers/federated_learning_provider.dart';
 import 'package:fedmind_mobile_app/presentation/providers/screening_provider.dart';
+import 'package:fedmind_mobile_app/presentation/screens/federated/federated_learning_hub_screen.dart';
 import 'package:fedmind_mobile_app/presentation/screens/history/screening_history_screen.dart';
 import 'package:fedmind_mobile_app/presentation/screens/result/screening_result_screen.dart';
 import 'package:fedmind_mobile_app/presentation/screens/verification/clinical_verification_screen.dart';
@@ -87,6 +90,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _showNodeInfoSheet(BuildContext context, ScreeningProvider provider) {
+    final flProvider = FederatedLearningProvider.maybeOf(context, listen: false);
+    final flRound = flProvider?.modelInfo.activeRound ?? 0;
+    final flStatus =
+        flProvider?.connectionStatus.label ?? FlConnectionStatus.simulatedReady.label;
+    final flReadySamples = flProvider?.datasetSummary.eligibleForFlCount ?? 0;
+    final flMinSamples = flProvider?.config.minVerifiedSamples ?? 3;
+
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.white,
@@ -178,6 +188,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const Divider(height: 14, color: Color(0xFFE2E8F0)),
                     _buildTelemetryRow(
+                      'Sinkronisasi FL',
+                      'Ronde #$flRound • $flStatus ($flReadySamples/$flMinSamples kasus)',
+                    ),
+                    const Divider(height: 14, color: Color(0xFFE2E8F0)),
+                    _buildTelemetryRow(
                       'Privasi Pasien',
                       'Penyimpanan SQLite Lokal • Zero Cloud Media Upload',
                     ),
@@ -185,6 +200,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.device_hub_rounded, size: 18),
+                  label: const Text('Buka Konsol Federated Learning'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _brandTealDark,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const FederatedLearningHubScreen(),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(

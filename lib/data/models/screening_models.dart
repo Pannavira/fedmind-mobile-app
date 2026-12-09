@@ -267,6 +267,11 @@ class ClinicalVerificationData {
   final String? validatorName;
   @JsonKey(name: 'validator_role')
   final String? validatorRole;
+  @JsonKey(name: 'include_in_fl_training')
+  final bool? _includeInFlTraining;
+  bool get includeInFlTraining =>
+      (_includeInFlTraining ?? true) &&
+      concordanceStatus.toLowerCase() != 'artifact';
 
   const ClinicalVerificationData({
     bool? isVerified = true,
@@ -285,10 +290,12 @@ class ClinicalVerificationData {
     this.phq8ItemScores,
     this.validatorName,
     this.validatorRole,
+    bool? includeInFlTraining,
   })  : _isVerified = isVerified ?? true,
         _visualPlausible = visualPlausible ?? true,
         _audioPlausible = audioPlausible ?? true,
-        _textPlausible = textPlausible ?? true;
+        _textPlausible = textPlausible ?? true,
+        _includeInFlTraining = includeInFlTraining ?? true;
 
   factory ClinicalVerificationData.fromJson(Map<String, dynamic> json) =>
       _$ClinicalVerificationDataFromJson(json);
@@ -405,6 +412,14 @@ class ScreeningSummaryItem {
   final String? concordanceStatus;
   @JsonKey(name: 'ground_truth_phq8')
   final double? groundTruthPhq8;
+  @JsonKey(name: 'include_in_fl_training')
+  final bool? _includeInFlTraining;
+  bool get includeInFlTraining =>
+      (_includeInFlTraining ?? true) &&
+      concordanceStatus?.toLowerCase() != 'artifact';
+  @JsonKey(name: 'session_type')
+  final String? sessionType;
+  bool get isSimulation => sessionType?.toLowerCase() == 'simulation';
 
   ScreeningSummaryItem({
     required this.screeningId,
@@ -419,12 +434,16 @@ class ScreeningSummaryItem {
     bool? isVerified = false,
     this.concordanceStatus,
     this.groundTruthPhq8,
-  }) : _isVerified = isVerified ?? false;
+    bool? includeInFlTraining,
+    this.sessionType,
+  })  : _isVerified = isVerified ?? false,
+        _includeInFlTraining = includeInFlTraining ?? true;
 
   ScreeningSummaryItem copyWithVerification({
     required bool isVerified,
     String? concordanceStatus,
     double? groundTruthPhq8,
+    bool? includeInFlTraining,
   }) {
     return ScreeningSummaryItem(
       screeningId: screeningId,
@@ -439,6 +458,11 @@ class ScreeningSummaryItem {
       isVerified: isVerified,
       concordanceStatus: concordanceStatus,
       groundTruthPhq8: groundTruthPhq8,
+      includeInFlTraining: includeInFlTraining ??
+          (concordanceStatus?.toLowerCase() == 'artifact'
+              ? false
+              : _includeInFlTraining),
+      sessionType: sessionType,
     );
   }
 

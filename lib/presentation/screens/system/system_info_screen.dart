@@ -3,9 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/services/local_preprocessing_service.dart';
+import '../../../data/models/federated_learning_models.dart';
+import '../../providers/federated_learning_provider.dart';
 import '../../providers/screening_provider.dart';
 import '../../widgets/clinical_disclaimer_dialog.dart';
 import '../../widgets/runtime_requirements_section.dart';
+import '../federated/federated_learning_hub_screen.dart';
 
 class SystemInfoScreen extends StatelessWidget {
   const SystemInfoScreen({super.key});
@@ -21,6 +24,12 @@ class SystemInfoScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<ScreeningProvider>();
+    final flProvider = FederatedLearningProvider.maybeOf(context);
+    final flModelInfo = flProvider?.modelInfo ?? const FlGlobalModelInfo();
+    final flDataset = flProvider?.datasetSummary ?? const FlLocalDatasetSummary();
+    final flConnection =
+        flProvider?.connectionStatus ?? FlConnectionStatus.simulatedReady;
+    final flMinSamples = flProvider?.config.minVerifiedSamples ?? 3;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
@@ -122,7 +131,7 @@ class SystemInfoScreen extends StatelessWidget {
                                 Flexible(
                                   child: Text(
                                     provider.isServerOnline
-                                        ? 'Edge Node Aktif â€¢ Komputasi On-Device Siap'
+                                        ? 'Edge Node Aktif • Komputasi On-Device Siap'
                                         : 'Menyiapkan Edge Runtime On-Device...',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
@@ -150,6 +159,95 @@ class SystemInfoScreen extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      // SECTION 0: Konsol Federated Learning Klien
+                      _buildSectionTitle('Federated Learning Klien (On-Device)'),
+                      const SizedBox(height: 8),
+                      _buildCard(
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: _softMintBg,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(
+                                  Icons.device_hub_rounded,
+                                  color: _brandTealDark,
+                                  size: 22,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Ronde Global #${flModelInfo.activeRound} • ${flModelInfo.modelVersion}',
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: _textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${flConnection.label} • ${flDataset.eligibleForFlCount}/$flMinSamples kasus siap latih',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: _textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'Kelola koneksi aggregator server FL, kebijakan privasi DP-SGD, kesiapan sampel terverifikasi, dan riwayat sinkronisasi bobot.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: _textSecondary,
+                              height: 1.4,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const FederatedLearningHubScreen(),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(
+                                Icons.model_training_rounded,
+                                size: 18,
+                              ),
+                              label: const Text(
+                                'Buka Konsol Federated Learning',
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _brandTealDark,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+
                       // SECTION 1: Status Node FL & Spesifikasi
                       _buildSectionTitle('Arsitektur Federated Learning (Model 3 Edge)'),
                       const SizedBox(height: 8),
@@ -186,7 +284,7 @@ class SystemInfoScreen extends StatelessWidget {
                           _buildDetailRow(
                             icon: Icons.security_rounded,
                             title: 'Privasi & Keamanan',
-                            subtitle: 'Zero Cloud Media Upload â€¢ Inferensi 100% on-device di memori ponsel',
+                            subtitle: 'Zero Cloud Media Upload • Inferensi 100% on-device di memori ponsel',
                             highlightColor: const Color(0xFF059669),
                           ),
                           const Divider(height: 20, color: Color(0xFFF1F5F9)),
