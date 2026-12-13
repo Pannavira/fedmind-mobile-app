@@ -20,13 +20,15 @@ class ApiClient {
       ),
     );
 
-    // Logging interceptor untuk mempermudah debugging request/response FL
-    dio.interceptors.add(
-      LogInterceptor(
-        requestBody: true,
-        responseBody: true,
-        logPrint: (obj) => debugPrint('[DIO-CENTRAL] $obj'),
-      ),
-    );
+    // Logging interceptor hanya aktif pada mode debug agar tidak membocorkan payload di produksi
+    if (kDebugMode) {
+      dio.interceptors.add(
+        LogInterceptor(
+          requestBody: true,
+          responseBody: true,
+          logPrint: (obj) => debugPrint('[DIO-CENTRAL] $obj'),
+        ),
+      );
+    }
   }
 }

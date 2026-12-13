@@ -1,19 +1,37 @@
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/services/fl_client_state_store.dart';
+import '../../core/services/fl_device_platform_service.dart';
+import '../../core/services/fl_local_dataset_store.dart';
+import '../../core/services/fl_model_storage_service.dart';
 import '../../data/models/federated_learning_models.dart';
 import '../../data/models/screening_models.dart';
 import '../../data/repositories/federated_learning_repository.dart';
 
-/// Provider terpusat untuk manajemen UI & siklus klien Federated Learning.
+/// Provider terpusat untuk manajemen UI, persistensi konfigurasi/token,
+/// guardrail perangkat, dan siklus klien Federated Learning.
 class FederatedLearningProvider extends ChangeNotifier {
   final FederatedLearningRepository repository;
+  final FlClientStateStore? stateStore;
+  final FlModelStorageService? modelStorage;
+  final FlLocalDatasetStore? datasetStore;
+  final FlDevicePlatformService? devicePlatformService;
 
   FederatedLearningProvider({
     FederatedLearningRepository? repository,
     FlClientConfig? initialConfig,
+    this.stateStore,
+    this.modelStorage,
+    this.datasetStore,
+    this.devicePlatformService,
   })  : repository = repository ?? PreviewFederatedLearningRepository(),
-        _config = initialConfig ?? const FlClientConfig();
+        _config = initialConfig ?? const FlClientConfig(),
+        _hasExplicitInitialConfig = initialConfig != null {
+    _connectionStatus = _config.usePreviewSimulation
+        ? FlConnectionStatus.simulatedReady
+        : FlConnectionStatus.disconnected;
+  }
 
   /// Lookup aman agar widget/screen yang dipasang di test lama tanpa provider ini
   /// tetap berjalan tanpa ProviderNotFoundException.
@@ -28,10 +46,15 @@ class FederatedLearningProvider extends ChangeNotifier {
     }
   }
 
+  final bool _hasExplicitInitialConfig;
+  Future<void>? _initFuture;
+  bool _isInitialized = false;
+  bool get isInitialized => _isInitialized;
+
   FlClientConfig _config;
   FlClientConfig get config => _config;
 
-  FlConnectionStatus _connectionStatus = FlConnectionStatus.simulatedReady;
+  late FlConnectionStatus _connectionStatus;
   FlConnectionStatus get connectionStatus => _connectionStatus;
 
   FlGlobalModelInfo _modelInfo = const FlGlobalModelInfo();
@@ -56,6 +79,7 @@ class FederatedLearningProvider extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
 
   int _trainedSamplesCounter = 0;
+  int? _storeEligibleCount;
 
   bool get isBusy => _progress.stage.isBusy;
 
@@ -66,9 +90,9 @@ class FederatedLearningProvider extends ChangeNotifier {
     if (isBusy) return false;
     if (!_config.participationEnabled) return false;
     if (!hasMinimumSamples) return false;
-    if (!_config.usePreviewSimulation &&
-        _connectionStatus != FlConnectionStatus.connected) {
-      return false;
+    if (!_config.usePreviewSimulation) {
+      if (_connectionStatus != FlConnectionStatus.connected) return false;
+      if (_modelInfo.intakePaused) return false;
     }
     return true;
   }
@@ -79,6 +103,105 @@ class FederatedLearningProvider extends ChangeNotifier {
         .clamp(0.0, 1.0);
   }
 
+  /// Memuat konfigurasi tersimpan, token perangkat dari Android Keystore,
+  /// riwayat ronde FL, bundel model aktif, dan kesiapan dataset lokal.
+  Future<void> initialize() {
+    _initFuture ??= _initializeInternal();
+    return _initFuture!;
+  }
+
+  Future<void> _initializeInternal() async {
+    if (_isInitialized) return;
+
+    FlClientConfig loadedConfig = _config;
+
+    // 1. Muat konfigurasi non-rahasia dari SQLite atau buat nodeId unik baru
+    if (stateStore != null) {
+      try {
+        final persisted = await stateStore!.loadConfig();
+        if (persisted != null) {
+          loadedConfig = persisted;
+        } else {
+          if (!_hasExplicitInitialConfig &&
+              loadedConfig.nodeId == 'CLINIC-NODE-01') {
+            loadedConfig = loadedConfig.copyWith(
+              nodeId: FlClientStateStore.generateUniqueNodeId(),
+            );
+          }
+          await stateStore!.saveConfig(loadedConfig);
+        }
+      } catch (_) {
+        // Aman saat widget test berjalan tanpa sqflite ffi
+      }
+
+      try {
+        final history = await stateStore!.loadRoundHistory(limit: 50);
+        if (history.isNotEmpty) {
+          _roundHistory
+            ..clear()
+            ..addAll(history);
+        }
+      } catch (_) {}
+    }
+
+    // 2. Muat token per-klinik dari Android Keystore (terenkripsi AES-256-GCM)
+    if (devicePlatformService != null) {
+      try {
+        final token = await devicePlatformService!.readClientToken();
+        if (token != null && token.isNotEmpty) {
+          loadedConfig = loadedConfig.copyWith(clientToken: token);
+        }
+      } catch (_) {}
+    }
+
+    _config = loadedConfig;
+    _connectionStatus = _config.usePreviewSimulation
+        ? FlConnectionStatus.simulatedReady
+        : FlConnectionStatus.disconnected;
+
+    // 3. Hidrasi bundel model global aktif dari penyimpanan lokal
+    if (modelStorage != null) {
+      try {
+        final bundle = await modelStorage!.getActiveBundle();
+        if (bundle != null && bundle.filesExistSync()) {
+          _modelInfo = _modelInfo.copyWith(
+            activeRound: bundle.roundId,
+            modelVersion: bundle.modelVersion,
+            checkpointSource:
+                'FedAvg Synced Head (Round #${bundle.roundId})',
+            lastSyncedAt: bundle.downloadedAt,
+          );
+        }
+      } catch (_) {}
+    }
+
+    // 4. Sinkronkan jumlah sampel laten 384D terverifikasi dari SQLite FL lokal
+    await refreshDatasetStoreCount(notify: false);
+
+    _isInitialized = true;
+    notifyListeners();
+  }
+
+  Future<void> refreshDatasetStoreCount({bool notify = true}) async {
+    if (datasetStore == null) return;
+    try {
+      final count = await datasetStore!.countEligibleSamples();
+      _storeEligibleCount = count;
+      _datasetSummary = FlLocalDatasetSummary(
+        totalRealSessions: _datasetSummary.totalRealSessions,
+        verifiedRealSessions: _datasetSummary.verifiedRealSessions,
+        eligibleForFlCount: count,
+        excludedArtifactOrOptOutCount:
+            _datasetSummary.excludedArtifactOrOptOutCount,
+        simulationSessionsExcluded: _datasetSummary.simulationSessionsExcluded,
+        alreadyTrainedCount: _trainedSamplesCounter.clamp(0, count),
+      );
+      if (notify) notifyListeners();
+    } catch (_) {
+      // Abaikan bila SQLite belum tersedia (mis. di widget test)
+    }
+  }
+
   /// Sinkronkan ringkasan dataset lokal yang siap latih dari riwayat skrining SQLite.
   void syncDatasetFromHistory(
     List<ScreeningSummaryItem> historyItems, {
@@ -86,7 +209,7 @@ class FederatedLearningProvider extends ChangeNotifier {
   }) {
     int totalReal = 0;
     int verifiedReal = 0;
-    int eligible = 0;
+    int eligibleFromHistory = 0;
     int excludedArtifactOrOptOut = 0;
     int simulations = 0;
 
@@ -104,17 +227,19 @@ class FederatedLearningProvider extends ChangeNotifier {
       if (isArtifact || !item.includeInFlTraining) {
         excludedArtifactOrOptOut++;
       } else {
-        eligible++;
+        eligibleFromHistory++;
       }
     }
+
+    final effectiveEligible = _storeEligibleCount ?? eligibleFromHistory;
 
     final nextSummary = FlLocalDatasetSummary(
       totalRealSessions: totalReal,
       verifiedRealSessions: verifiedReal,
-      eligibleForFlCount: eligible,
+      eligibleForFlCount: effectiveEligible,
       excludedArtifactOrOptOutCount: excludedArtifactOrOptOut,
       simulationSessionsExcluded: simulations,
-      alreadyTrainedCount: _trainedSamplesCounter.clamp(0, eligible),
+      alreadyTrainedCount: _trainedSamplesCounter.clamp(0, effectiveEligible),
     );
 
     if (nextSummary.totalRealSessions == _datasetSummary.totalRealSessions &&
@@ -126,6 +251,9 @@ class FederatedLearningProvider extends ChangeNotifier {
         nextSummary.simulationSessionsExcluded ==
             _datasetSummary.simulationSessionsExcluded &&
         nextSummary.alreadyTrainedCount == _datasetSummary.alreadyTrainedCount) {
+      if (datasetStore != null) {
+        refreshDatasetStoreCount(notify: true);
+      }
       return;
     }
 
@@ -133,12 +261,24 @@ class FederatedLearningProvider extends ChangeNotifier {
     if (notify) {
       notifyListeners();
     }
+    if (datasetStore != null) {
+      refreshDatasetStoreCount(notify: true);
+    }
+  }
+
+  Future<void> _persistConfig(FlClientConfig cfg) async {
+    if (stateStore == null) return;
+    try {
+      await stateStore!.saveConfig(cfg);
+    } catch (_) {}
   }
 
   void updateConfig(FlClientConfig updated) {
     final modeChanged =
         updated.usePreviewSimulation != _config.usePreviewSimulation ||
-            updated.serverUrl != _config.serverUrl;
+            updated.serverUrl != _config.serverUrl ||
+            updated.clientToken != _config.clientToken ||
+            updated.nodeId != _config.nodeId;
     _config = updated;
     if (modeChanged) {
       _connectionStatus = updated.usePreviewSimulation
@@ -148,6 +288,7 @@ class FederatedLearningProvider extends ChangeNotifier {
       _lastLatencyMs = null;
     }
     _errorMessage = null;
+    _persistConfig(updated);
     notifyListeners();
   }
 
@@ -179,11 +320,24 @@ class FederatedLearningProvider extends ChangeNotifier {
     updateConfig(_config.copyWith(usePreviewSimulation: enabled));
   }
 
-  void updateServerIdentity({
+  Future<void> updateServerIdentity({
     required String serverUrl,
     required String nodeId,
     String? clinicLabel,
-  }) {
+    String? clientToken,
+    bool clearClientToken = false,
+  }) async {
+    final trimmedToken = clientToken?.trim();
+    final shouldUpdateToken = clearClientToken || clientToken != null;
+
+    if (devicePlatformService != null && shouldUpdateToken) {
+      if (clearClientToken || trimmedToken == null || trimmedToken.isEmpty) {
+        await devicePlatformService!.deleteClientToken();
+      } else {
+        await devicePlatformService!.saveClientToken(trimmedToken);
+      }
+    }
+
     updateConfig(
       _config.copyWith(
         serverUrl: serverUrl.trim(),
@@ -191,11 +345,61 @@ class FederatedLearningProvider extends ChangeNotifier {
         clinicLabel: clinicLabel?.trim().isNotEmpty == true
             ? clinicLabel!.trim()
             : _config.clinicLabel,
+        clientToken:
+            (trimmedToken != null && trimmedToken.isNotEmpty) ? trimmedToken : null,
+        clearClientToken:
+            clearClientToken || (clientToken != null && (trimmedToken == null || trimmedToken.isEmpty)),
       ),
     );
   }
 
-  /// Menguji koneksi ke Aggregator Server FL.
+  void _applyHealthResultToState(FlServerHealthResult result) {
+    _lastLatencyMs = result.latencyMs;
+    _lastConnectionMessage = result.message;
+
+    if (result.reachable) {
+      _connectionStatus = result.isSimulated
+          ? FlConnectionStatus.simulatedReady
+          : FlConnectionStatus.connected;
+      _modelInfo = _modelInfo.copyWith(
+        availableServerRound: result.currentGlobalRound,
+        serverRoundStatus: result.roundStatus,
+        intakePaused: result.intakePaused,
+        pendingUpdatesInRound:
+            result.updatesReceivedInRound ?? _modelInfo.pendingUpdatesInRound,
+        minClientsPerRound:
+            result.minClientsPerRound ?? _modelInfo.minClientsPerRound,
+        aggregationStrategy: result.aggregationStrategy,
+        activeParticipants: result.connectedClients,
+        serverLocalEpochs: result.serverLocalEpochs,
+        serverLearningRate: result.serverLearningRate,
+        serverBatchSize: result.serverBatchSize,
+        serverFedProxMu: result.serverFedProxMu,
+        serverMinSamples: result.serverMinSamples,
+      );
+      _progress = FlTrainingProgress(
+        stage: FlSyncStage.idle,
+        progress: 0.0,
+        statusMessage: result.message,
+      );
+    } else {
+      if (result.isRevoked) {
+        _connectionStatus = FlConnectionStatus.revoked;
+      } else if (result.isUnauthorized) {
+        _connectionStatus = FlConnectionStatus.authRequired;
+      } else {
+        _connectionStatus = FlConnectionStatus.unreachable;
+      }
+      _errorMessage = result.message;
+      _progress = FlTrainingProgress(
+        stage: FlSyncStage.error,
+        progress: 0.0,
+        statusMessage: result.message,
+      );
+    }
+  }
+
+  /// Menguji koneksi & autentikasi token ke Aggregator Server FL.
   Future<bool> testServerConnection() async {
     if (isBusy) return false;
 
@@ -204,41 +408,13 @@ class FederatedLearningProvider extends ChangeNotifier {
     _progress = const FlTrainingProgress(
       stage: FlSyncStage.checkingConnection,
       progress: 0.35,
-      statusMessage: 'Menghubungi Aggregator Server FL...',
+      statusMessage: 'Menghubungi & memverifikasi token di Aggregator Server FL...',
     );
     notifyListeners();
 
     try {
       final result = await repository.checkServerConnection(_config);
-      _lastLatencyMs = result.latencyMs;
-      _lastConnectionMessage = result.message;
-
-      if (result.reachable) {
-        _connectionStatus = result.isSimulated
-            ? FlConnectionStatus.simulatedReady
-            : FlConnectionStatus.connected;
-        final nextAvailableRound = result.currentGlobalRound > _modelInfo.activeRound
-            ? result.currentGlobalRound
-            : _modelInfo.activeRound + 1;
-        _modelInfo = _modelInfo.copyWith(
-          availableServerRound: nextAvailableRound,
-          aggregationStrategy: result.aggregationStrategy,
-          activeParticipants: result.connectedClients,
-        );
-        _progress = FlTrainingProgress(
-          stage: FlSyncStage.idle,
-          progress: 0.0,
-          statusMessage: result.message,
-        );
-      } else {
-        _connectionStatus = FlConnectionStatus.unreachable;
-        _errorMessage = result.message;
-        _progress = FlTrainingProgress(
-          stage: FlSyncStage.error,
-          progress: 0.0,
-          statusMessage: result.message,
-        );
-      }
+      _applyHealthResultToState(result);
       notifyListeners();
       return result.reachable;
     } catch (e) {
@@ -268,32 +444,10 @@ class FederatedLearningProvider extends ChangeNotifier {
 
     try {
       final result = await repository.fetchAvailableRound(_config);
-      _lastLatencyMs = result.latencyMs;
-      _lastConnectionMessage = result.message;
-
+      _applyHealthResultToState(result);
       if (result.reachable) {
-        _connectionStatus = result.isSimulated
-            ? FlConnectionStatus.simulatedReady
-            : FlConnectionStatus.connected;
-        final serverRound = result.currentGlobalRound > _modelInfo.activeRound
-            ? result.currentGlobalRound
-            : _modelInfo.activeRound + 1;
-        _modelInfo = _modelInfo.copyWith(
-          availableServerRound: serverRound,
-          aggregationStrategy: result.aggregationStrategy,
-          activeParticipants: result.connectedClients,
-        );
         _progress = FlTrainingProgress(
           stage: FlSyncStage.idle,
-          progress: 0.0,
-          statusMessage:
-              'Ronde Global #$serverRound tersedia (${result.connectedClients} node aktif).',
-        );
-      } else {
-        _connectionStatus = FlConnectionStatus.unreachable;
-        _errorMessage = result.message;
-        _progress = FlTrainingProgress(
-          stage: FlSyncStage.error,
           progress: 0.0,
           statusMessage: result.message,
         );
@@ -308,6 +462,56 @@ class FederatedLearningProvider extends ChangeNotifier {
     }
 
     notifyListeners();
+  }
+
+  /// Menarik & mengaktifkan model global terbaru tanpa melatih terlebih dahulu
+  /// (digunakan saat ronde diagregasi oleh klinik lain atau setelah polling asinkron).
+  Future<bool> pullGlobalModelUpdate() async {
+    if (isBusy) return false;
+
+    if (!_config.usePreviewSimulation && devicePlatformService != null) {
+      final constraints = await devicePlatformService!.getDeviceConstraints();
+      if (constraints.platformSupported &&
+          _config.wifiOnly &&
+          !constraints.isWifi) {
+        _errorMessage =
+            'Unduhan model ditunda: kebijakan "Hanya via Wi-Fi" aktif. Hubungkan perangkat ke Wi-Fi terlebih dahulu.';
+        notifyListeners();
+        return false;
+      }
+    }
+
+    _errorMessage = null;
+    try {
+      final bundle = await repository.pullLatestGlobalModel(
+        _config,
+        onProgress: (p) {
+          _progress = p;
+          notifyListeners();
+        },
+      );
+      if (bundle != null) {
+        _modelInfo = _modelInfo.copyWith(
+          activeRound: bundle.roundId,
+          availableServerRound: bundle.roundId,
+          serverRoundStatus: 'open',
+          modelVersion: bundle.modelVersion,
+          checkpointSource: 'FedAvg Synced Head (Round #${bundle.roundId})',
+          lastSyncedAt: bundle.downloadedAt,
+        );
+      }
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _errorMessage = 'Gagal menarik model global: $e';
+      _progress = FlTrainingProgress(
+        stage: FlSyncStage.error,
+        progress: 0.0,
+        statusMessage: _errorMessage!,
+      );
+      notifyListeners();
+      return false;
+    }
   }
 
   /// Menjalankan pelatihan lokal on-device dan sinkronisasi delta bobot (ΔW).
@@ -333,16 +537,41 @@ class FederatedLearningProvider extends ChangeNotifier {
     if (!_config.usePreviewSimulation &&
         _connectionStatus != FlConnectionStatus.connected) {
       _errorMessage =
-          'Hubungkan ke Aggregator Server FL terlebih dahulu atau aktifkan Mode Preview Klien.';
+          'Hubungkan & verifikasi token ke Aggregator Server FL terlebih dahulu.';
       notifyListeners();
       return false;
     }
 
+    if (!_config.usePreviewSimulation && _modelInfo.intakePaused) {
+      _errorMessage =
+          'Penerimaan pembaruan FL sedang dijeda oleh operator server. Coba lagi nanti.';
+      notifyListeners();
+      return false;
+    }
+
+    // Penegakan guardrail perangkat nyata (Wi-Fi & Mengisi Daya)
+    if (!_config.usePreviewSimulation && devicePlatformService != null) {
+      final constraints = await devicePlatformService!.getDeviceConstraints();
+      if (constraints.platformSupported) {
+        if (_config.wifiOnly && !constraints.isWifi) {
+          _errorMessage =
+              'Pelatihan & unggah FL ditunda: kebijakan "Hanya Sinkronisasi via Wi-Fi" aktif. Hubungkan ke Wi-Fi terlebih dahulu.';
+          notifyListeners();
+          return false;
+        }
+        if (_config.chargingOnly && !constraints.isCharging) {
+          _errorMessage =
+              'Pelatihan lokal ditunda: kebijakan "Hanya Latih saat Mengisi Daya" aktif. Hubungkan pengisi daya terlebih dahulu.';
+          notifyListeners();
+          return false;
+        }
+      }
+    }
+
     _errorMessage = null;
-    final targetRound = (_modelInfo.availableServerRound != null &&
-            _modelInfo.availableServerRound! > _modelInfo.activeRound)
-        ? _modelInfo.availableServerRound!
-        : _modelInfo.activeRound + 1;
+    final targetRound = _config.usePreviewSimulation
+        ? (_modelInfo.availableServerRound ?? (_modelInfo.activeRound + 1))
+        : (_modelInfo.availableServerRound ?? _modelInfo.activeRound);
 
     final startingMae = _roundHistory.isNotEmpty
         ? _roundHistory.first.maeAfter
@@ -361,6 +590,12 @@ class FederatedLearningProvider extends ChangeNotifier {
       );
 
       _roundHistory.insert(0, completed);
+      if (stateStore != null) {
+        try {
+          await stateStore!.appendRoundHistory(completed);
+        } catch (_) {}
+      }
+
       _trainedSamplesCounter = effectiveSamples;
       _datasetSummary = FlLocalDatasetSummary(
         totalRealSessions: _datasetSummary.totalRealSessions,
@@ -372,16 +607,32 @@ class FederatedLearningProvider extends ChangeNotifier {
         alreadyTrainedCount: effectiveSamples,
       );
 
-      _modelInfo = _modelInfo.copyWith(
-        activeRound: targetRound,
-        availableServerRound: targetRound,
-        modelVersion: 'v3.0.$targetRound-fl',
-        checkpointSource: completed.isSimulated
-            ? 'Preview Synced Head (Round #$targetRound)'
-            : 'FedAvg Synced Head (Round #$targetRound)',
-        lastSyncedAt: completed.completedAt,
-      );
+      if (completed.isSimulated) {
+        _modelInfo = _modelInfo.copyWith(
+          activeRound: targetRound,
+          availableServerRound: targetRound,
+          modelVersion: 'v3.0.$targetRound-fl',
+          checkpointSource: 'Preview Synced Head (Round #$targetRound)',
+          lastSyncedAt: completed.completedAt,
+        );
+      } else if (completed.activatedGlobalRound != null) {
+        final newActiveRound = completed.activatedGlobalRound!;
+        _modelInfo = _modelInfo.copyWith(
+          activeRound: newActiveRound,
+          availableServerRound: newActiveRound,
+          serverRoundStatus: completed.aggregationQueued ? 'aggregating' : 'open',
+          modelVersion:
+              'fedmind-edge-r${newActiveRound.toString().padLeft(4, '0')}',
+          checkpointSource: 'FedAvg Synced Head (Round #$newActiveRound)',
+          lastSyncedAt: completed.completedAt,
+        );
+      } else if (completed.aggregationQueued) {
+        _modelInfo = _modelInfo.copyWith(
+          serverRoundStatus: 'aggregating',
+        );
+      }
 
+      await refreshDatasetStoreCount(notify: false);
       notifyListeners();
       return true;
     } catch (e) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../../core/services/clinical_security_service.dart';
 import '../models/multimodal_inspection_models.dart';
 import '../models/screening_models.dart';
 
@@ -12,10 +13,12 @@ class ScreeningLocalDataSource {
 
   Database? _database;
   final Future<Database> Function()? customDbOpener;
+  final ClinicalSecurityService securityService;
 
   ScreeningLocalDataSource({
     Database? initialDatabase,
     this.customDbOpener,
+    this.securityService = const ClinicalSecurityService(),
   }) : _database = initialDatabase;
 
   Future<Database> get database async {
@@ -78,8 +81,9 @@ class ScreeningLocalDataSource {
     final db = await database;
 
     // Jika inspectionData atau videoPath tidak diberikan saat update, pertahankan nilai yang sudah ada di DB
-    String? effectiveInspectionJson =
-        inspectionData != null ? jsonEncode(inspectionData.toJson()) : null;
+    String? effectiveInspectionJson = inspectionData != null
+        ? await securityService.encryptPhi(jsonEncode(inspectionData.toJson()))
+        : null;
     String? effectiveVideoPath = videoPath;
 
     if (effectiveInspectionJson == null || effectiveVideoPath == null) {
@@ -96,6 +100,9 @@ class ScreeningLocalDataSource {
       }
     }
 
+    final encryptedFullResultJson =
+        await securityService.encryptPhi(jsonEncode(screening.toJson()));
+
     final row = <String, dynamic>{
       'screening_id': screening.screeningId,
       'participant_id': screening.participantId,
@@ -108,7 +115,7 @@ class ScreeningLocalDataSource {
       'dominant_modality':
           screening.patientModalityAttribution?.dominantModality ?? 'visual',
       'video_path': effectiveVideoPath,
-      'full_result_json': jsonEncode(screening.toJson()),
+      'full_result_json': encryptedFullResultJson,
       'inspection_json': effectiveInspectionJson,
     };
 
@@ -147,9 +154,11 @@ class ScreeningLocalDataSource {
       final rawJson = existing.first['inspection_json'] as String?;
       if (rawJson != null && rawJson.isNotEmpty) {
         try {
-          final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+          final decryptedJson = await securityService.decryptPhi(rawJson);
+          final decoded = jsonDecode(decryptedJson) as Map<String, dynamic>;
           decoded['videoPath'] = null;
-          updatedInspectionJson = jsonEncode(decoded);
+          updatedInspectionJson =
+              await securityService.encryptPhi(jsonEncode(decoded));
         } catch (_) {}
       }
     }
@@ -220,13 +229,15 @@ class ScreeningLocalDataSource {
       offset: skip,
     );
 
-    return maps.map((row) {
+    final out = <ScreeningSummaryItem>[];
+    for (final row in maps) {
       ClinicalVerificationData? verification;
       String? sessionType;
       final fullJsonStr = row['full_result_json'] as String?;
       if (fullJsonStr != null && fullJsonStr.isNotEmpty) {
         try {
-          final decoded = jsonDecode(fullJsonStr) as Map<String, dynamic>;
+          final decrypted = await securityService.decryptPhi(fullJsonStr);
+          final decoded = jsonDecode(decrypted) as Map<String, dynamic>;
           sessionType = decoded['session_type'] as String?;
           if (decoded['clinical_verification'] != null) {
             verification = ClinicalVerificationData.fromJson(
@@ -236,23 +247,26 @@ class ScreeningLocalDataSource {
         } catch (_) {}
       }
 
-      return ScreeningSummaryItem(
-        screeningId: row['screening_id'] as String,
-        participantId: row['participant_id'] as String,
-        status: row['status'] as String,
-        phq8Score: (row['phq8_score'] as num?)?.toDouble(),
-        riskCategory: row['risk_category'] as String?,
-        binaryPrediction: row['binary_prediction'] as String?,
-        dominantModality: row['dominant_modality'] as String?,
-        createdAt: row['created_at'] as String,
-        completedAt: row['completed_at'] as String?,
-        isVerified: verification?.isVerified ?? false,
-        concordanceStatus: verification?.concordanceStatus,
-        groundTruthPhq8: verification?.groundTruthPhq8,
-        includeInFlTraining: verification?.includeInFlTraining,
-        sessionType: sessionType,
+      out.add(
+        ScreeningSummaryItem(
+          screeningId: row['screening_id'] as String,
+          participantId: row['participant_id'] as String,
+          status: row['status'] as String,
+          phq8Score: (row['phq8_score'] as num?)?.toDouble(),
+          riskCategory: row['risk_category'] as String?,
+          binaryPrediction: row['binary_prediction'] as String?,
+          dominantModality: row['dominant_modality'] as String?,
+          createdAt: row['created_at'] as String,
+          completedAt: row['completed_at'] as String?,
+          isVerified: verification?.isVerified ?? false,
+          concordanceStatus: verification?.concordanceStatus,
+          groundTruthPhq8: verification?.groundTruthPhq8,
+          includeInFlTraining: verification?.includeInFlTraining,
+          sessionType: sessionType,
+        ),
       );
-    }).toList();
+    }
+    return out;
   }
 
   /// Mengambil detail lengkap ScreeningResponse dari SQLite
@@ -268,8 +282,9 @@ class ScreeningLocalDataSource {
 
     if (results.isEmpty) return null;
     final jsonStr = results.first['full_result_json'] as String;
+    final decrypted = await securityService.decryptPhi(jsonStr);
     return ScreeningResponse.fromJson(
-      jsonDecode(jsonStr) as Map<String, dynamic>,
+      jsonDecode(decrypted) as Map<String, dynamic>,
     );
   }
 
@@ -289,8 +304,9 @@ class ScreeningLocalDataSource {
     if (results.isEmpty) return null;
     final jsonStr = results.first['inspection_json'] as String?;
     if (jsonStr == null || jsonStr.isEmpty) return null;
+    final decrypted = await securityService.decryptPhi(jsonStr);
     return MultimodalInspectionData.fromJson(
-      jsonDecode(jsonStr) as Map<String, dynamic>,
+      jsonDecode(decrypted) as Map<String, dynamic>,
     );
   }
 

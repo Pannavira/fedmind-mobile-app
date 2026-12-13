@@ -101,7 +101,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verifikasi Dashboard Konsol Konseling tampil bersih & elegan
-    expect(find.text('FEDMIND Prototype 1'), findsOneWidget);
+    expect(find.text('FED-MIND Clinical'), findsOneWidget);
     expect(find.text('Layanan Asesmen'), findsOneWidget);
     expect(find.text('Mulai Pemeriksaan Pasien'), findsOneWidget);
     // Shortcut Golden Case telah dipindahkan ke tab tersendiri "Simulasi"

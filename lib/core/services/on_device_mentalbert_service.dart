@@ -2,7 +2,7 @@ import 'dart:isolate';
 import 'dart:math' show min;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode, visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 
@@ -177,7 +177,9 @@ class OnDeviceMentalBertService {
       }
       return out;
     } catch (e) {
-      debugPrint('[Multilingual-MentalBERT] inference failed: $e');
+      if (kDebugMode) {
+        debugPrint('[Multilingual-MentalBERT] inference failed: $e');
+      }
       rethrow;
     } finally {
       await idOrt.dispose();

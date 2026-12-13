@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 
@@ -98,30 +98,42 @@ class LocalInferenceService {
 
     final variant = _selectedVariant;
 
-    // 1. Inisialisasi Preprocessor sesuai varian
-    await _preprocessor.initialize(variant);
-
-    // 2. Inisialisasi Sesi ONNX (prioritaskan bundel model FL terbaru jika sudah diunduh)
+    // 1. Cek bundel model FL lokal terlebih dahulu agar statistik normalisasi & sesi ONNX konsisten
     FlActiveModelBundle? activeFlBundle;
     if (!kIsWeb) {
       try {
         activeFlBundle = await _flModelStorage.getActiveBundle();
       } catch (e) {
-        debugPrint('[LocalInference] Info cek bundel FL lokal dilewati: $e');
+        if (kDebugMode) {
+          debugPrint('[LocalInference] Info cek bundel FL lokal dilewati: $e');
+        }
         activeFlBundle = null;
       }
     }
 
+    // 2. Inisialisasi Preprocessor sesuai varian (gunakan normStatsPath dari bundel FL jika tersedia)
+    final hasValidFlBundle =
+        activeFlBundle != null && activeFlBundle.filesExistSync();
+    await _preprocessor.initialize(
+      variant,
+      hasValidFlBundle ? activeFlBundle.normStatsPath : null,
+      !hasValidFlBundle,
+    );
+
+    // 3. Inisialisasi Sesi ONNX (prioritaskan bundel model FL terbaru jika sudah diunduh)
+
     String xaiStr;
-    if (activeFlBundle != null && activeFlBundle.filesExistSync()) {
+    if (hasValidFlBundle) {
       _mainSession = await _ort.createSession(activeFlBundle.clientOnnxPath);
       _regSession = await _ort.createSession(activeFlBundle.regressorOnnxPath);
       xaiStr = await File(activeFlBundle.xaiBaselinePath).readAsString();
       _activeFlRound = activeFlBundle.roundId;
       _activeFlModelVersion = activeFlBundle.modelVersion;
-      debugPrint(
-        '[LocalInference] Menggunakan model global FL Ronde #${activeFlBundle.roundId} (${activeFlBundle.modelVersion})',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          '[LocalInference] Menggunakan model global FL Ronde #${activeFlBundle.roundId} (${activeFlBundle.modelVersion})',
+        );
+      }
     } else {
       _mainSession = await OnnxAssetLoader.createSessionFromAsset(
         _ort,
@@ -139,7 +151,11 @@ class LocalInferenceService {
     try {
       await OnDeviceMentalBertService.initialize();
     } catch (e) {
-      debugPrint('[LocalInference] Peringatan gagal pra-muat MentalBERT ONNX: $e');
+      if (kDebugMode) {
+        debugPrint(
+          '[LocalInference] Peringatan gagal pra-muat MentalBERT ONNX: $e',
+        );
+      }
     }
 
     // 3. Memuat Baseline Laten XAI
@@ -419,21 +435,23 @@ class LocalInferenceService {
 
       final completedAt = DateTime.now().toUtc();
 
-      debugPrint(
-        '[LocalInference] model=$_modelKey phq8=$phq8Score '
-        '(raw=${rawScore.toStringAsFixed(3)}) prob=$probProxy '
-        'risk=$riskCategory binary=$binaryPred th=$_binaryThreshold | '
-        'dom=$dominantMod (A:$pctA% V:$pctV% T:$pctT%) | '
-        'S0=${v000.toStringAsFixed(2)} S1=${v100.toStringAsFixed(2)} '
-        'S2=${v010.toStringAsFixed(2)} S3=${v001.toStringAsFixed(2)} '
-        'S4=${v110.toStringAsFixed(2)} S5=${v101.toStringAsFixed(2)} '
-        'S6=${v011.toStringAsFixed(2)} S7=${v111.toStringAsFixed(2)}',
-      );
-      if ((v000 - _v000Baseline).abs() > 0.1) {
+      if (kDebugMode) {
         debugPrint(
-          '[LocalInference] WARNING baseline drift: S0=${v000.toStringAsFixed(4)} '
-          'vs xai_baseline=${_v000Baseline.toStringAsFixed(4)}',
+          '[LocalInference] model=$_modelKey phq8=$phq8Score '
+          '(raw=${rawScore.toStringAsFixed(3)}) prob=$probProxy '
+          'risk=$riskCategory binary=$binaryPred th=$_binaryThreshold | '
+          'dom=$dominantMod (A:$pctA% V:$pctV% T:$pctT%) | '
+          'S0=${v000.toStringAsFixed(2)} S1=${v100.toStringAsFixed(2)} '
+          'S2=${v010.toStringAsFixed(2)} S3=${v001.toStringAsFixed(2)} '
+          'S4=${v110.toStringAsFixed(2)} S5=${v101.toStringAsFixed(2)} '
+          'S6=${v011.toStringAsFixed(2)} S7=${v111.toStringAsFixed(2)}',
         );
+        if ((v000 - _v000Baseline).abs() > 0.1) {
+          debugPrint(
+            '[LocalInference] WARNING baseline drift: S0=${v000.toStringAsFixed(4)} '
+            'vs xai_baseline=${_v000Baseline.toStringAsFixed(4)}',
+          );
+        }
       }
 
       final dominantPct = dominantMod == 'visual' ? pctV : (dominantMod == 'audio' ? pctA : pctT);
@@ -483,9 +501,11 @@ class LocalInferenceService {
         model: ModelMetadata(
           modelId: 'fedmind_edge_mobile_$_modelKey',
           name: '$_modelName (Edge FL Node)',
-          version: '3.0.0',
+          version: _activeFlModelVersion ?? '3.0.0',
           architecture: activeVariant.architectureName,
-          checkpoint: activeVariant.checkpointFileName,
+          checkpoint: _activeFlRound > 0
+              ? '${activeVariant.checkpointFileName} (FL R#$_activeFlRound)'
+              : activeVariant.checkpointFileName,
           checksum: 'onnx_float32_sha256_verified',
           xaiBaseline: activeVariant.xaiBaselineFileName,
           device: 'mobile_cpu_npu',

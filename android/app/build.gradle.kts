@@ -1,7 +1,57 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+fun resolveSigningValue(propKey: String, envKey: String): String? {
+    val prop = keystoreProperties.getProperty(propKey)?.trim()
+    if (!prop.isNullOrEmpty()) return prop
+    val env = System.getenv(envKey)?.trim()
+    return if (!env.isNullOrEmpty()) env else null
+}
+
+val releaseStoreFilePath = resolveSigningValue("storeFile", "FEDMIND_KEYSTORE_PATH")
+val releaseStorePassword = resolveSigningValue("storePassword", "FEDMIND_KEYSTORE_PASSWORD")
+val releaseKeyAlias = resolveSigningValue("keyAlias", "FEDMIND_KEY_ALIAS")
+val releaseKeyPassword = resolveSigningValue("keyPassword", "FEDMIND_KEY_PASSWORD")
+val releaseStoreFile = releaseStoreFilePath?.let { path ->
+    val direct = file(path)
+    if (direct.exists()) direct else rootProject.file(path)
+}
+val hasReleaseSigning = releaseStoreFile?.exists() == true &&
+    !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
+
+if (hasReleaseSigning) {
+    logger.lifecycle("[FedMind] Android release signing configured using keystore: ${releaseStoreFile!!.name}")
+} else {
+    logger.lifecycle("[FedMind] Warning: Release keystore not configured; falling back to debug signing.")
+}
+
+val requireReleaseSigning =
+    System.getenv("FEDMIND_REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true ||
+    System.getenv("CI")?.equals("true", ignoreCase = true) == true ||
+    project.findProperty("requireReleaseSigning")?.toString()?.equals("true", ignoreCase = true) == true
+
+val isReleaseBuildRequested = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+if (requireReleaseSigning && isReleaseBuildRequested && !hasReleaseSigning) {
+    throw GradleException(
+        "Release keystore is required for production/CI builds. " +
+            "Configure android/key.properties or FEDMIND_KEYSTORE_* environment variables."
+    )
 }
 
 android {
@@ -15,11 +65,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.fedmind.fedmind_mobile_app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = 24
+        minSdk = 33
         targetSdk = flutter.targetSdkVersion
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))
@@ -32,13 +79,27 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // Use production keystore via android/key.properties or FEDMIND_KEYSTORE_* env vars when present.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

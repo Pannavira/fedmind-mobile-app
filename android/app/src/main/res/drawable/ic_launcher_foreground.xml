@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clinical shield outer silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.16"
+        android:pathData="M54,22 L78,31 L78,52 C78,68 67.5,80.5 54,86 C40.5,80.5 30,68 30,52 L30,31 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M54,23.5 L76.5,32 L76.5,52 C76.5,67 66.5,79 54,84.5 C41.5,79 31.5,67 31.5,52 L31.5,32 Z" />
+    <!-- Federated Mind nodes & connections -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M54,42 L43,53 M54,42 L65,53 M43,53 L54,66 M65,53 L54,66 M43,53 L65,53" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,37.5 A4.5,4.5 0 1,1 53.99,37.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M43,48.5 A4.5,4.5 0 1,1 42.99,48.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M65,48.5 A4.5,4.5 0 1,1 64.99,48.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,61.5 A4.5,4.5 0 1,1 53.99,61.5 Z" />
+</vector>

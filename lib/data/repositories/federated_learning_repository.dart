@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 
+import '../../core/services/fl_model_storage_service.dart';
 import '../models/federated_learning_models.dart';
 
 /// Kontrak repositori Federated Learning pada sisi klien.
@@ -24,6 +25,12 @@ abstract class FederatedLearningRepository {
     required int sampleCount,
     required double baselineMae,
     required void Function(FlTrainingProgress progress) onProgress,
+  });
+
+  /// Mengunduh dan mengaktifkan bundel model global terbaru tanpa pelatihan lokal.
+  Future<FlActiveModelBundle?> pullLatestGlobalModel(
+    FlClientConfig config, {
+    void Function(FlTrainingProgress progress)? onProgress,
   });
 }
 
@@ -201,6 +208,17 @@ class PreviewFederatedLearningRepository
       isSimulated: config.usePreviewSimulation,
       status: config.usePreviewSimulation ? 'preview_synced' : 'synced',
     );
+  }
+
+  @override
+  Future<FlActiveModelBundle?> pullLatestGlobalModel(
+    FlClientConfig config, {
+    void Function(FlTrainingProgress progress)? onProgress,
+  }) async {
+    if (stepDelay > Duration.zero) {
+      await Future<void>.delayed(stepDelay);
+    }
+    return null;
   }
 
   Future<FlServerHealthResult> _probeHttpServer(String baseUrl) async {

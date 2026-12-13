@@ -22,3 +22,12 @@
 # MediaPipe Tasks Vision & Face Landmarker
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
+
+# ML Kit Face Detection & Google Play Services Tasks
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.tasks.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
+
+# Flutter Play Store deferred components embedding (unused unless Play Feature Delivery is enabled)
+-dontwarn com.google.android.play.core.**

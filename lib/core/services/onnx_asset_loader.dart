@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:path_provider/path_provider.dart';
@@ -44,22 +44,28 @@ class OnnxAssetLoader {
 
     if (!cacheValid) {
       await _writeAtomically(file, metaFile, bytes, signature);
-      debugPrint(
-        '[ONNX_LOADER] Extracted updated asset $fileName (${bytes.lengthInBytes} bytes)',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          '[ONNX_LOADER] Extracted updated asset $fileName (${bytes.lengthInBytes} bytes)',
+        );
+      }
     } else {
-      debugPrint(
-        '[ONNX_LOADER] Verified cached asset $fileName (${bytes.lengthInBytes} bytes)',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          '[ONNX_LOADER] Verified cached asset $fileName (${bytes.lengthInBytes} bytes)',
+        );
+      }
     }
 
     try {
       return await ort.createSession(filePath, options: options);
     } catch (e) {
       if (!cacheValid) rethrow;
-      debugPrint(
-        '[ONNX_LOADER] Re-extracting $fileName after load failure: $e',
-      );
+      if (kDebugMode) {
+        debugPrint(
+          '[ONNX_LOADER] Re-extracting $fileName after load failure: $e',
+        );
+      }
       await _writeAtomically(file, metaFile, bytes, signature);
       return await ort.createSession(filePath, options: options);
     }

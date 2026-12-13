@@ -26,11 +26,17 @@ class MicSessionService {
           _onTranscript?.call((m['text'] as String?) ?? '');
           break;
         case 'error':
-          debugPrint('[MicSession] recognizer error: ${m['code'] ?? m['message']}');
+          if (kDebugMode) {
+            debugPrint(
+              '[MicSession] recognizer error: ${m['code'] ?? m['message']}',
+            );
+          }
           if (m['message'] != null) _onProblem?.call(m['message'] as String);
           break;
         case 'status':
-          debugPrint('[MicSession] status: ${m['message']}');
+          if (kDebugMode) {
+            debugPrint('[MicSession] status: ${m['message']}');
+          }
           break;
       }
       return null;

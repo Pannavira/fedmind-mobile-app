@@ -2,10 +2,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/constants/app_metadata.dart';
+import '../../../core/services/clinical_security_service.dart';
 import '../../../core/services/local_preprocessing_service.dart';
 import '../../../data/models/federated_learning_models.dart';
 import '../../providers/federated_learning_provider.dart';
 import '../../providers/screening_provider.dart';
+import '../../widgets/app_lock_gate.dart';
 import '../../widgets/clinical_disclaimer_dialog.dart';
 import '../../widgets/runtime_requirements_section.dart';
 import '../federated/federated_learning_hub_screen.dart';
@@ -523,6 +526,12 @@ class SystemInfoScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 24),
 
+                      // SECTION 4.5: Keamanan Data & Kunci Klinisi
+                      _buildSectionTitle('Keamanan Data & Kunci Klinisi'),
+                      const SizedBox(height: 8),
+                      const _ClinicalSecurityCard(),
+                      const SizedBox(height: 24),
+
                       // SECTION 5: Tentang Aplikasi
                       Center(
                         child: Column(
@@ -537,9 +546,12 @@ class SystemInfoScreen extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 4),
-                            const Text(
-                              'Versi 3.0.0-edge (Validasi Klinis)',
-                              style: TextStyle(fontSize: 11, color: _textMuted),
+                            Text(
+                              'Versi ${AppMetadata.appVersion} • ${AppMetadata.modelReleaseLabel}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: _textMuted,
+                              ),
                             ),
                           ],
                         ),
@@ -705,6 +717,427 @@ class SystemInfoScreen extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ClinicalSecurityCard extends StatefulWidget {
+  const _ClinicalSecurityCard();
+
+  @override
+  State<_ClinicalSecurityCard> createState() => _ClinicalSecurityCardState();
+}
+
+class _ClinicalSecurityCardState extends State<_ClinicalSecurityCard> {
+  static const Color _brandTealDark = Color(0xFF0D9488);
+  static const Color _softMintBg = Color(0xFFE6F7F6);
+  static const Color _textPrimary = Color(0xFF1E293B);
+  static const Color _textSecondary = Color(0xFF64748B);
+  static const Color _cardBorder = Color(0xFFE2E8F0);
+
+  bool _hasPin = false;
+  bool _loading = true;
+
+  ClinicalSecurityService _resolveService() {
+    try {
+      return Provider.of<ClinicalSecurityService>(context, listen: false);
+    } on ProviderNotFoundException {
+      return const ClinicalSecurityService();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshStatus();
+  }
+
+  Future<void> _refreshStatus() async {
+    bool hasPin = false;
+    try {
+      hasPin = await _resolveService().hasAppPin();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _hasPin = hasPin;
+      _loading = false;
+    });
+  }
+
+  Future<void> _showSetOrChangePinDialog() async {
+    final currentPinCtrl = TextEditingController();
+    final newPinCtrl = TextEditingController();
+    final confirmPinCtrl = TextEditingController();
+    String? errorMsg;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: Text(
+                _hasPin ? 'Ubah PIN Klinisi' : 'Aktifkan PIN Klinisi',
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_hasPin) ...[
+                    TextField(
+                      controller: currentPinCtrl,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      maxLength: 8,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: const InputDecoration(
+                        labelText: 'PIN Saat Ini',
+                        counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  TextField(
+                    controller: newPinCtrl,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    maxLength: 8,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: 'PIN Baru (4–8 digit, disarankan 6 digit)',
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: confirmPinCtrl,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    maxLength: 8,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: 'Konfirmasi PIN Baru',
+                      counterText: '',
+                    ),
+                  ),
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      errorMsg!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFFDC2626),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Batal'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _brandTealDark,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () async {
+                    final svc = _resolveService();
+                    if (_hasPin) {
+                      final verify = await svc.verifyAppPin(
+                        currentPinCtrl.text.trim(),
+                      );
+                      if (!verify.ok) {
+                        setDialogState(() {
+                          errorMsg = verify.lockedSeconds > 0
+                              ? 'Terkunci ${verify.lockedSeconds} detik.'
+                              : 'PIN saat ini salah (sisa ${verify.remainingAttempts}x).';
+                        });
+                        return;
+                      }
+                    }
+                    final nextPin = newPinCtrl.text.trim();
+                    final confirm = confirmPinCtrl.text.trim();
+                    if (nextPin.length < 4 || nextPin.length > 8) {
+                      setDialogState(
+                        () => errorMsg = 'PIN harus terdiri dari 4–8 digit angka.',
+                      );
+                      return;
+                    }
+                    if (nextPin != confirm) {
+                      setDialogState(
+                        () => errorMsg = 'Konfirmasi PIN tidak cocok.',
+                      );
+                      return;
+                    }
+                    final ok = await svc.setAppPin(nextPin);
+                    if (!ctx.mounted) return;
+                    if (!ok) {
+                      setDialogState(
+                        () => errorMsg = 'Keystore perangkat tidak tersedia.',
+                      );
+                      return;
+                    }
+                    Navigator.of(ctx).pop(true);
+                  },
+                  child: const Text('Simpan PIN'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    currentPinCtrl.dispose();
+    newPinCtrl.dispose();
+    confirmPinCtrl.dispose();
+
+    if (saved == true && mounted) {
+      await _refreshStatus();
+      if (!mounted) return;
+      await AppLockGate.maybeOf(context)?.refreshPinStatus();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('PIN Klinisi berhasil disimpan di Android Keystore.'),
+          backgroundColor: _brandTealDark,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showDisablePinDialog() async {
+    final pinCtrl = TextEditingController();
+    String? errorMsg;
+
+    final cleared = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              title: const Text(
+                'Nonaktifkan PIN Klinisi',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'Masukkan PIN saat ini untuk menonaktifkan kunci konsol.',
+                    style: TextStyle(fontSize: 12.5, color: _textSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pinCtrl,
+                    obscureText: true,
+                    keyboardType: TextInputType.number,
+                    maxLength: 8,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      labelText: 'PIN Saat Ini',
+                      counterText: '',
+                    ),
+                  ),
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      errorMsg!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFFDC2626),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('Batal'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () async {
+                    final svc = _resolveService();
+                    final verify = await svc.verifyAppPin(pinCtrl.text.trim());
+                    if (!verify.ok) {
+                      setDialogState(() {
+                        errorMsg = verify.lockedSeconds > 0
+                            ? 'Terkunci ${verify.lockedSeconds} detik.'
+                            : 'PIN salah (sisa ${verify.remainingAttempts}x).';
+                      });
+                      return;
+                    }
+                    await svc.clearAppPin();
+                    if (ctx.mounted) Navigator.of(ctx).pop(true);
+                  },
+                  child: const Text('Nonaktifkan'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    pinCtrl.dispose();
+
+    if (cleared == true && mounted) {
+      await _refreshStatus();
+      if (!mounted) return;
+      await AppLockGate.maybeOf(context)?.refreshPinStatus();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('PIN Klinisi dinonaktifkan.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: _cardBorder),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x060F172A),
+            blurRadius: 14,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: _softMintBg,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.enhanced_encryption_rounded,
+                  color: _brandTealDark,
+                  size: 18,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Enkripsi PHI Lokal: AES-256-GCM Keystore',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: _textPrimary,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Hasil skrining, transkrip, & catatan SOAP di SQLite dienkripsi dengan kunci perangkat keras.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: _textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 22, color: Color(0xFFF1F5F9)),
+          Row(
+            children: [
+              Icon(
+                _hasPin ? Icons.lock_rounded : Icons.lock_open_rounded,
+                size: 18,
+                color: _hasPin ? const Color(0xFF059669) : _textSecondary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  _loading
+                      ? 'Memeriksa status kunci...'
+                      : (_hasPin
+                          ? 'PIN Klinisi Aktif (Otomatis kunci saat idle)'
+                          : 'Kunci PIN Klinisi Belum Diaktifkan'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _hasPin ? const Color(0xFF059669) : _textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ElevatedButton.icon(
+                onPressed: _loading ? null : _showSetOrChangePinDialog,
+                icon: Icon(
+                  _hasPin ? Icons.password_rounded : Icons.lock_outline_rounded,
+                  size: 16,
+                ),
+                label: Text(_hasPin ? 'Ubah PIN Klinisi' : 'Aktifkan PIN Klinisi'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _brandTealDark,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+              if (_hasPin) ...[
+                OutlinedButton.icon(
+                  onPressed: () => AppLockGate.maybeOf(context)?.lockNow(),
+                  icon: const Icon(Icons.phonelink_lock_rounded, size: 16),
+                  label: const Text('Kunci Konsol Sekarang'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _brandTealDark,
+                    side: const BorderSide(color: Color(0xFF99F6E4)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _showDisablePinDialog,
+                  icon: const Icon(Icons.no_encryption_outlined, size: 16),
+                  label: const Text('Nonaktifkan PIN'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFDC2626),
+                    side: const BorderSide(color: Color(0xFFFCA5A5)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
       ),
     );
   }

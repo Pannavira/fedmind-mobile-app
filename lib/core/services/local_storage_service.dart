@@ -32,7 +32,9 @@ class LocalStorageService {
     final targetPath = '${dir.path}/REC_${sanitizedPid}_$timestamp.mp4';
 
     final targetFile = await sourceFile.copy(targetPath);
-    debugPrint('[LOCAL_STORAGE] Video klinis berhasil disimpan privat di: ${targetFile.path}');
+    if (kDebugMode) {
+      debugPrint('[LOCAL_STORAGE] Video klinis berhasil disimpan privat di: ${targetFile.path}');
+    }
     return targetFile.path;
   }
 
@@ -47,7 +49,9 @@ class LocalStorageService {
     final targetPath = '${dir.path}/REC_${sanitizedPid}_$fileName';
     final targetFile = File(targetPath);
     await targetFile.writeAsBytes(bytes);
-    debugPrint('[LOCAL_STORAGE] Video bytes berhasil ditulis di: $targetPath');
+    if (kDebugMode) {
+      debugPrint('[LOCAL_STORAGE] Video bytes berhasil ditulis di: $targetPath');
+    }
     return targetFile.path;
   }
 
@@ -66,19 +70,25 @@ class LocalStorageService {
       if (await file.exists()) {
         await file.delete();
         deleted = true;
-        debugPrint('[LOCAL_STORAGE] Video berhasil dihapus: $filePath');
+        if (kDebugMode) {
+          debugPrint('[LOCAL_STORAGE] Video berhasil dihapus: $filePath');
+        }
       }
       final sidecarWav = filePath.replaceFirst(RegExp(r'\.[A-Za-z0-9]+$'), '.wav');
       if (sidecarWav != filePath) {
         final wavFile = File(sidecarWav);
         if (await wavFile.exists()) {
           await wavFile.delete();
-          debugPrint('[LOCAL_STORAGE] Sidecar WAV dihapus: $sidecarWav');
+          if (kDebugMode) {
+            debugPrint('[LOCAL_STORAGE] Sidecar WAV dihapus: $sidecarWav');
+          }
         }
       }
       return deleted;
     } catch (e) {
-      debugPrint('[LOCAL_STORAGE] Gagal menghapus video: $e');
+      if (kDebugMode) {
+        debugPrint('[LOCAL_STORAGE] Gagal menghapus video: $e');
+      }
       return false;
     }
   }

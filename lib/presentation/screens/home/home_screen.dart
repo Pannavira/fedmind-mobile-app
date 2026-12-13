@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -53,7 +54,9 @@ class _HomeScreenState extends State<HomeScreen> {
         ClinicalDisclaimerDialog.show(context);
       }
 
-      _checkBenchmarkLaunch(dismissDisclaimerFirst: openedDisclaimerHere);
+      if (kDebugMode) {
+        _checkBenchmarkLaunch(dismissDisclaimerFirst: openedDisclaimerHere);
+      }
     });
   }
 
@@ -354,7 +357,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    'FEDMIND Prototype 1',
+                                    'FED-MIND Clinical',
                                     style: TextStyle(
                                       color: Colors.white,
                                       fontSize: 26,

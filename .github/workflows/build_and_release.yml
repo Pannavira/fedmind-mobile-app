@@ -6,19 +6,22 @@ on:
       - 'v*'
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag name for Release (e.g. v0.2.0 or v0.1.0)'
-        required: false
-        default: 'v0.1.0'
+        description: 'Tag name for Release (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
 
 permissions:
   contents: write
 
 jobs:
-  build-android:
-    name: Build & Release Android APK
+  verify:
+    name: Analyze & Test Flutter App
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -46,35 +49,99 @@ jobs:
       - name: Run Tests
         run: flutter test
 
+  release-android:
+    name: Build Signed Release APK & Publish
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Validate Release Signing Secrets
+        env:
+          FEDMIND_KEYSTORE_BASE64: ${{ secrets.FEDMIND_KEYSTORE_BASE64 }}
+          FEDMIND_KEYSTORE_PASSWORD: ${{ secrets.FEDMIND_KEYSTORE_PASSWORD }}
+          FEDMIND_KEY_ALIAS: ${{ secrets.FEDMIND_KEY_ALIAS }}
+          FEDMIND_KEY_PASSWORD: ${{ secrets.FEDMIND_KEY_PASSWORD }}
+        run: |
+          if [ -z "${FEDMIND_KEYSTORE_BASE64}" ] || [ -z "${FEDMIND_KEYSTORE_PASSWORD}" ] || [ -z "${FEDMIND_KEY_ALIAS}" ] || [ -z "${FEDMIND_KEY_PASSWORD}" ]; then
+            echo "::error::Missing required Android release signing secrets (FEDMIND_KEYSTORE_BASE64, FEDMIND_KEYSTORE_PASSWORD, FEDMIND_KEY_ALIAS, FEDMIND_KEY_PASSWORD). Refusing to publish a debug-signed APK."
+            exit 1
+          fi
+
+      - name: Setup Java (JDK 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
       - name: Accept Android SDK Licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Build Release APK (ARM64)
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Decode Release Keystore
+        env:
+          FEDMIND_KEYSTORE_BASE64: ${{ secrets.FEDMIND_KEYSTORE_BASE64 }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/fedmind-release.jks"
+          printf '%s' "${FEDMIND_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_FILE}"
+          chmod 600 "${KEYSTORE_FILE}"
+          echo "FEDMIND_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
 
-      - name: Prepare Release APK
+      - name: Determine Release Tag & Version
+        id: tag_info
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          else
+            TAG_NAME="${{ github.event.inputs.release_tag }}"
+          fi
+          BUILD_NAME="${TAG_NAME#v}"
+          echo "TAG=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "BUILD_NAME=${BUILD_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Signed Release APK (ARM64)
+        env:
+          FEDMIND_REQUIRE_RELEASE_SIGNING: "true"
+          FEDMIND_KEYSTORE_PASSWORD: ${{ secrets.FEDMIND_KEYSTORE_PASSWORD }}
+          FEDMIND_KEY_ALIAS: ${{ secrets.FEDMIND_KEY_ALIAS }}
+          FEDMIND_KEY_PASSWORD: ${{ secrets.FEDMIND_KEY_PASSWORD }}
+          FEDMIND_FL_SERVER_URL: ${{ vars.FEDMIND_FL_SERVER_URL }}
+        run: |
+          DART_DEFINES=""
+          if [ -n "${FEDMIND_FL_SERVER_URL}" ]; then
+            DART_DEFINES="--dart-define=FEDMIND_FL_SERVER_URL=${FEDMIND_FL_SERVER_URL}"
+          fi
+          flutter build apk --release --target-platform android-arm64 --build-name="${{ steps.tag_info.outputs.BUILD_NAME }}" --build-number="${{ github.run_number }}" ${DART_DEFINES}
+
+      - name: Clean Up Release Keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/fedmind-release.jks"
+
+      - name: Prepare Release APK & SHA-256
         run: |
           mkdir -p release_assets
           cp build/app/outputs/flutter-apk/app-release.apk release_assets/fedmind-app-release.apk
+          (cd release_assets && sha256sum fedmind-app-release.apk > fedmind-app-release.apk.sha256)
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4
         with:
           name: fedmind-android-apk
-          path: release_assets/fedmind-app-release.apk
+          path: |
+            release_assets/fedmind-app-release.apk
+            release_assets/fedmind-app-release.apk.sha256
           retention-days: 14
-
-      - name: Determine Release Tag
-        id: tag_info
-        run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG_NAME="${GITHUB_REF#refs/tags/}"
-          elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
-            TAG_NAME="${{ github.event.inputs.release_tag }}"
-          else
-            TAG_NAME="v0.1.0"
-          fi
-          echo "TAG=$TAG_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
@@ -82,16 +149,19 @@ jobs:
           tag_name: ${{ steps.tag_info.outputs.TAG }}
           name: "FedMind Mobile CDSS (${{ steps.tag_info.outputs.TAG }})"
           body: |
-            ## 📱 Unduh Aplikasi FedMind Mobile (Android)
+            ## Unduh Aplikasi FedMind Mobile (Android 13+)
 
-            Rilis resmi aplikasi prototipe **FedMind Mobile** (*On-Device Multimodal Clinical Decision Support System* untuk skrining risiko depresi dengan Explainable AI / XAI).
+            Rilis resmi aplikasi **FedMind Mobile** (*On-Device Multimodal Clinical Decision Support System* untuk skrining risiko depresi dengan Explainable AI / XAI dan Federated Learning).
 
-            ### 📦 File Unduhan Tersedia:
-            - **Android (`fedmind-app-release.apk`)**: Unduh langsung di HP Android (Android 13+ / `arm64-v8a`), buka file `.apk`, dan izinkan *"Install from unknown sources"*.
+            ### File Unduhan Tersedia:
+            - **Android (`fedmind-app-release.apk`)**: APK bertanda tangan rilis untuk Android 13+ (API 33+ / `arm64-v8a`).
+            - **Checksum (`fedmind-app-release.apk.sha256`)**: SHA-256 resmi untuk verifikasi integritas APK.
 
             ---
-            *Otomatis dibangun dengan GitHub Actions (Flutter Stable, ONNX Runtime Edge Engine — Android Only).*
-          files: release_assets/fedmind-app-release.apk
+            *Dibangun otomatis oleh GitHub Actions (Flutter Stable, R8 Minified, Signed Release APK).*
+          files: |
+            release_assets/fedmind-app-release.apk
+            release_assets/fedmind-app-release.apk.sha256
           overwrite_files: true
           make_latest: true
           draft: false

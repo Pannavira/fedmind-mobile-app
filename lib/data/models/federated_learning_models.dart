@@ -49,6 +49,8 @@ enum FlConnectionStatus {
   connected,
   simulatedReady,
   unreachable,
+  authRequired,
+  revoked,
 }
 
 extension FlConnectionStatusX on FlConnectionStatus {
@@ -64,6 +66,10 @@ extension FlConnectionStatusX on FlConnectionStatus {
         return 'Mode Preview Klien';
       case FlConnectionStatus.unreachable:
         return 'Server Tidak Terjangkau';
+      case FlConnectionStatus.authRequired:
+        return 'Token Klinik Diperlukan';
+      case FlConnectionStatus.revoked:
+        return 'Perangkat Dicabut';
     }
   }
 }
@@ -71,9 +77,15 @@ extension FlConnectionStatusX on FlConnectionStatus {
 /// Konfigurasi koneksi & kebijakan partisipasi FL di perangkat klinisi.
 @immutable
 class FlClientConfig {
+  static const String defaultProductionServerUrl = String.fromEnvironment(
+    'FEDMIND_FL_SERVER_URL',
+    defaultValue: 'https://fl.fedmind.app',
+  );
+
   final String serverUrl;
   final String nodeId;
   final String clinicLabel;
+  final String? clientToken;
   final bool participationEnabled;
   final bool wifiOnly;
   final bool chargingOnly;
@@ -86,25 +98,32 @@ class FlClientConfig {
   final bool usePreviewSimulation;
 
   const FlClientConfig({
-    this.serverUrl = 'http://10.0.2.2:8000',
+    this.serverUrl =
+        kReleaseMode ? defaultProductionServerUrl : 'http://10.0.2.2:8000',
     this.nodeId = 'CLINIC-NODE-01',
     this.clinicLabel = 'Klinik Psikologi Edge Node',
+    this.clientToken,
     this.participationEnabled = true,
     this.wifiOnly = true,
     this.chargingOnly = false,
     this.minVerifiedSamples = 3,
     this.localEpochs = 3,
-    this.learningRate = 0.001,
+    this.learningRate = 0.0005,
     this.differentialPrivacyEnabled = true,
     this.dpClipNorm = 1.0,
     this.dpNoiseMultiplier = 0.5,
-    this.usePreviewSimulation = true,
+    this.usePreviewSimulation = !kReleaseMode,
   });
+
+  bool get hasClientToken =>
+      clientToken != null && clientToken!.trim().isNotEmpty;
 
   FlClientConfig copyWith({
     String? serverUrl,
     String? nodeId,
     String? clinicLabel,
+    String? clientToken,
+    bool clearClientToken = false,
     bool? participationEnabled,
     bool? wifiOnly,
     bool? chargingOnly,
@@ -120,6 +139,7 @@ class FlClientConfig {
       serverUrl: serverUrl ?? this.serverUrl,
       nodeId: nodeId ?? this.nodeId,
       clinicLabel: clinicLabel ?? this.clinicLabel,
+      clientToken: clearClientToken ? null : (clientToken ?? this.clientToken),
       participationEnabled: participationEnabled ?? this.participationEnabled,
       wifiOnly: wifiOnly ?? this.wifiOnly,
       chargingOnly: chargingOnly ?? this.chargingOnly,
@@ -130,7 +150,63 @@ class FlClientConfig {
           differentialPrivacyEnabled ?? this.differentialPrivacyEnabled,
       dpClipNorm: dpClipNorm ?? this.dpClipNorm,
       dpNoiseMultiplier: dpNoiseMultiplier ?? this.dpNoiseMultiplier,
-      usePreviewSimulation: usePreviewSimulation ?? this.usePreviewSimulation,
+      usePreviewSimulation:
+          kReleaseMode ? false : (usePreviewSimulation ?? this.usePreviewSimulation),
+    );
+  }
+
+  /// Serialisasi ke SQLite lokal — secara eksplisit MENGECUALIKAN [clientToken]
+  /// karena token rahasia hanya boleh disimpan di Android Keystore.
+  Map<String, dynamic> toPersistenceJson() => {
+        'server_url': serverUrl,
+        'node_id': nodeId,
+        'clinic_label': clinicLabel,
+        'participation_enabled': participationEnabled,
+        'wifi_only': wifiOnly,
+        'charging_only': chargingOnly,
+        'min_verified_samples': minVerifiedSamples,
+        'local_epochs': localEpochs,
+        'learning_rate': learningRate,
+        'differential_privacy_enabled': differentialPrivacyEnabled,
+        'dp_clip_norm': dpClipNorm,
+        'dp_noise_multiplier': dpNoiseMultiplier,
+        'use_preview_simulation': usePreviewSimulation,
+      };
+
+  factory FlClientConfig.fromPersistenceJson(Map<String, dynamic> json) {
+    const defaults = FlClientConfig();
+    return FlClientConfig(
+      serverUrl: (json['server_url'] as String?)?.trim().isNotEmpty == true
+          ? (json['server_url'] as String).trim()
+          : defaults.serverUrl,
+      nodeId: (json['node_id'] as String?)?.trim().isNotEmpty == true
+          ? (json['node_id'] as String).trim()
+          : defaults.nodeId,
+      clinicLabel: (json['clinic_label'] as String?)?.trim().isNotEmpty == true
+          ? (json['clinic_label'] as String).trim()
+          : defaults.clinicLabel,
+      participationEnabled:
+          json['participation_enabled'] as bool? ?? defaults.participationEnabled,
+      wifiOnly: json['wifi_only'] as bool? ?? defaults.wifiOnly,
+      chargingOnly: json['charging_only'] as bool? ?? defaults.chargingOnly,
+      minVerifiedSamples:
+          (json['min_verified_samples'] as num?)?.toInt().clamp(1, 20) ??
+              defaults.minVerifiedSamples,
+      localEpochs: (json['local_epochs'] as num?)?.toInt().clamp(1, 20) ??
+          defaults.localEpochs,
+      learningRate: (json['learning_rate'] as num?)?.toDouble() ??
+          defaults.learningRate,
+      differentialPrivacyEnabled:
+          json['differential_privacy_enabled'] as bool? ??
+              defaults.differentialPrivacyEnabled,
+      dpClipNorm:
+          (json['dp_clip_norm'] as num?)?.toDouble() ?? defaults.dpClipNorm,
+      dpNoiseMultiplier: (json['dp_noise_multiplier'] as num?)?.toDouble() ??
+          defaults.dpNoiseMultiplier,
+      usePreviewSimulation: kReleaseMode
+          ? false
+          : (json['use_preview_simulation'] as bool? ??
+              defaults.usePreviewSimulation),
     );
   }
 }
@@ -140,20 +216,38 @@ class FlClientConfig {
 class FlGlobalModelInfo {
   final int activeRound;
   final int? availableServerRound;
+  final String serverRoundStatus;
+  final bool intakePaused;
+  final int pendingUpdatesInRound;
+  final int minClientsPerRound;
   final String modelVersion;
   final String aggregationStrategy;
   final String checkpointSource;
   final int activeParticipants;
   final DateTime? lastSyncedAt;
+  final int? serverLocalEpochs;
+  final double? serverLearningRate;
+  final int? serverBatchSize;
+  final double? serverFedProxMu;
+  final int? serverMinSamples;
 
   const FlGlobalModelInfo({
     this.activeRound = 0,
     this.availableServerRound,
+    this.serverRoundStatus = 'open',
+    this.intakePaused = false,
+    this.pendingUpdatesInRound = 0,
+    this.minClientsPerRound = 2,
     this.modelVersion = 'v3.0.0-edge',
     this.aggregationStrategy = 'FedAvg (Regressor Head 384D→PHQ-8)',
     this.checkpointSource = 'Bundled Asset (Pre-Trained)',
     this.activeParticipants = 0,
     this.lastSyncedAt,
+    this.serverLocalEpochs,
+    this.serverLearningRate,
+    this.serverBatchSize,
+    this.serverFedProxMu,
+    this.serverMinSamples,
   });
 
   bool get hasNewerRoundAvailable =>
@@ -163,22 +257,41 @@ class FlGlobalModelInfo {
     int? activeRound,
     int? availableServerRound,
     bool clearAvailableServerRound = false,
+    String? serverRoundStatus,
+    bool? intakePaused,
+    int? pendingUpdatesInRound,
+    int? minClientsPerRound,
     String? modelVersion,
     String? aggregationStrategy,
     String? checkpointSource,
     int? activeParticipants,
     DateTime? lastSyncedAt,
+    int? serverLocalEpochs,
+    double? serverLearningRate,
+    int? serverBatchSize,
+    double? serverFedProxMu,
+    int? serverMinSamples,
   }) {
     return FlGlobalModelInfo(
       activeRound: activeRound ?? this.activeRound,
       availableServerRound: clearAvailableServerRound
           ? null
           : (availableServerRound ?? this.availableServerRound),
+      serverRoundStatus: serverRoundStatus ?? this.serverRoundStatus,
+      intakePaused: intakePaused ?? this.intakePaused,
+      pendingUpdatesInRound:
+          pendingUpdatesInRound ?? this.pendingUpdatesInRound,
+      minClientsPerRound: minClientsPerRound ?? this.minClientsPerRound,
       modelVersion: modelVersion ?? this.modelVersion,
       aggregationStrategy: aggregationStrategy ?? this.aggregationStrategy,
       checkpointSource: checkpointSource ?? this.checkpointSource,
       activeParticipants: activeParticipants ?? this.activeParticipants,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      serverLocalEpochs: serverLocalEpochs ?? this.serverLocalEpochs,
+      serverLearningRate: serverLearningRate ?? this.serverLearningRate,
+      serverBatchSize: serverBatchSize ?? this.serverBatchSize,
+      serverFedProxMu: serverFedProxMu ?? this.serverFedProxMu,
+      serverMinSamples: serverMinSamples ?? this.serverMinSamples,
     );
   }
 }
@@ -219,6 +332,19 @@ class FlServerHealthResult {
   final String aggregationStrategy;
   final int connectedClients;
   final String message;
+  final bool intakePaused;
+  final String roundStatus;
+  final int? updatesReceivedInRound;
+  final int? minClientsPerRound;
+  final bool authVerified;
+  final bool isUnauthorized;
+  final bool isRevoked;
+  final int? httpStatusCode;
+  final int? serverLocalEpochs;
+  final double? serverLearningRate;
+  final int? serverBatchSize;
+  final double? serverFedProxMu;
+  final int? serverMinSamples;
 
   const FlServerHealthResult({
     required this.reachable,
@@ -229,6 +355,19 @@ class FlServerHealthResult {
     required this.aggregationStrategy,
     required this.connectedClients,
     required this.message,
+    this.intakePaused = false,
+    this.roundStatus = 'open',
+    this.updatesReceivedInRound,
+    this.minClientsPerRound,
+    this.authVerified = false,
+    this.isUnauthorized = false,
+    this.isRevoked = false,
+    this.httpStatusCode,
+    this.serverLocalEpochs,
+    this.serverLearningRate,
+    this.serverBatchSize,
+    this.serverFedProxMu,
+    this.serverMinSamples,
   });
 }
 
@@ -265,6 +404,8 @@ class FlRoundHistoryItem {
   final bool dpApplied;
   final bool isSimulated;
   final String status;
+  final int? activatedGlobalRound;
+  final bool aggregationQueued;
 
   const FlRoundHistoryItem({
     required this.roundNumber,
@@ -277,7 +418,43 @@ class FlRoundHistoryItem {
     required this.dpApplied,
     required this.isSimulated,
     this.status = 'synced',
+    this.activatedGlobalRound,
+    this.aggregationQueued = false,
   });
 
   double get maeImprovement => maeBefore - maeAfter;
+
+  Map<String, dynamic> toDbMap() => {
+        'round_number': roundNumber,
+        'completed_at': completedAt.toUtc().toIso8601String(),
+        'samples_used': samplesUsed,
+        'local_epochs': localEpochs,
+        'mae_before': maeBefore,
+        'mae_after': maeAfter,
+        'delta_payload_kb': deltaPayloadKb,
+        'dp_applied': dpApplied ? 1 : 0,
+        'is_simulated': isSimulated ? 1 : 0,
+        'status': status,
+        'activated_global_round': activatedGlobalRound,
+        'aggregation_queued': aggregationQueued ? 1 : 0,
+      };
+
+  factory FlRoundHistoryItem.fromDbMap(Map<String, dynamic> row) {
+    return FlRoundHistoryItem(
+      roundNumber: (row['round_number'] as num).toInt(),
+      completedAt:
+          DateTime.tryParse(row['completed_at']?.toString() ?? '') ??
+              DateTime.now().toUtc(),
+      samplesUsed: (row['samples_used'] as num).toInt(),
+      localEpochs: (row['local_epochs'] as num).toInt(),
+      maeBefore: (row['mae_before'] as num).toDouble(),
+      maeAfter: (row['mae_after'] as num).toDouble(),
+      deltaPayloadKb: (row['delta_payload_kb'] as num).toDouble(),
+      dpApplied: (row['dp_applied'] as num?) == 1,
+      isSimulated: (row['is_simulated'] as num?) == 1,
+      status: row['status']?.toString() ?? 'synced',
+      activatedGlobalRound: (row['activated_global_round'] as num?)?.toInt(),
+      aggregationQueued: (row['aggregation_queued'] as num?) == 1,
+    );
+  }
 }

@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
 /// Varian model inferensi on-device yang tersedia pada FedMind.
@@ -91,6 +93,8 @@ class LocalPreprocessingService {
   final Map<FedMindModelVariant, List<double>> _shortTextMeanByVariant = {};
   final Map<FedMindModelVariant, double> _shortTextScaleByVariant = {};
 
+  final Map<FedMindModelVariant, String?> _loadedNormSourceByVariant = {};
+
   LocalPreprocessingService({
     this.defaultVariant = FedMindModelVariant.model3Edge,
   });
@@ -101,12 +105,39 @@ class LocalPreprocessingService {
       _meanStatsByVariant.containsKey(variant) &&
       _stdStatsByVariant.containsKey(variant);
 
-  /// Memuat statistik normalisasi training (mean dan std) dari asset JSON
-  Future<void> initialize([FedMindModelVariant? variant]) async {
+  /// Memuat statistik normalisasi training (mean dan std) dari asset JSON atau berkas bundel FL.
+  Future<void> initialize([
+    FedMindModelVariant? variant,
+    String? customNormStatsPath,
+    bool forceAssetFallback = false,
+  ]) async {
     final targetVariant = variant ?? defaultVariant;
-    if (isVariantLoaded(targetVariant)) return;
+    final cleanCustomPath = customNormStatsPath?.trim();
+    final hasCustomPath =
+        cleanCustomPath != null && cleanCustomPath.isNotEmpty;
 
-    final jsonString = await rootBundle.loadString(targetVariant.normStatsAssetPath);
+    if (!hasCustomPath && !forceAssetFallback && isVariantLoaded(targetVariant)) {
+      return;
+    }
+
+    final desiredSource =
+        hasCustomPath ? cleanCustomPath : targetVariant.normStatsAssetPath;
+    if (isVariantLoaded(targetVariant) &&
+        _loadedNormSourceByVariant[targetVariant] == desiredSource) {
+      return;
+    }
+
+    String jsonString;
+    if (!kIsWeb && hasCustomPath) {
+      final file = File(cleanCustomPath);
+      if (await file.exists()) {
+        jsonString = await file.readAsString();
+      } else {
+        jsonString = await rootBundle.loadString(targetVariant.normStatsAssetPath);
+      }
+    } else {
+      jsonString = await rootBundle.loadString(targetVariant.normStatsAssetPath);
+    }
     final data = json.decode(jsonString) as Map<String, dynamic>;
 
     final means = <String, List<double>>{};
@@ -133,7 +164,15 @@ class LocalPreprocessingService {
 
     _meanStatsByVariant[targetVariant] = means;
     _stdStatsByVariant[targetVariant] = stds;
+    _loadedNormSourceByVariant[targetVariant] = desiredSource;
   }
+
+  /// Memuat ulang statistik normalisasi secara eksplisit dari file bundel FL terunduh.
+  Future<void> initializeFromFile(
+    FedMindModelVariant variant,
+    String filePath,
+  ) =>
+      initialize(variant, filePath);
 
   /// Z-score normalization sesuai pipeline varian model aktif.
   List<double> normalizeFeature(

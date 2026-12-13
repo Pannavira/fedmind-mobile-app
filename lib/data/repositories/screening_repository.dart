@@ -6,16 +6,26 @@ import '../models/multimodal_inspection_models.dart';
 import '../models/screening_models.dart';
 
 class ScreeningRepository {
-  final ScreeningRemoteDataSource remoteDataSource;
+  final ScreeningRemoteDataSource? remoteDataSource;
   final LocalInferenceService localInferenceService;
   final ScreeningLocalDataSource localDataSource;
 
   ScreeningRepository({
-    required this.remoteDataSource,
+    this.remoteDataSource,
     LocalInferenceService? localInferenceService,
     ScreeningLocalDataSource? localDataSource,
   })  : localInferenceService = localInferenceService ?? LocalInferenceService(),
         localDataSource = localDataSource ?? ScreeningLocalDataSource();
+
+  ScreeningRemoteDataSource _requireRemoteDataSource() {
+    final remote = remoteDataSource;
+    if (remote == null) {
+      throw UnsupportedError(
+        'Standalone on-device mode: remote screening API is disabled.',
+      );
+    }
+    return remote;
+  }
 
   /// Menjalankan inferensi dan Exact Shapley XAI langsung di mobile on-device (Edge Offline)
   Future<ScreeningResponse> executeLocalScreening({
@@ -47,7 +57,7 @@ class ScreeningRepository {
   /// Cek kesehatan backend dan status model
   Future<Map<String, dynamic>> checkHealth() async {
     try {
-      return await remoteDataSource.checkHealth();
+      return await _requireRemoteDataSource().checkHealth();
     } on DioException catch (e) {
       throw _handleDioError(e);
     } catch (e) {
@@ -58,7 +68,7 @@ class ScreeningRepository {
   /// Ambil info model
   Future<Map<String, dynamic>> getModelInfo() async {
     try {
-      return await remoteDataSource.getModelInfo();
+      return await _requireRemoteDataSource().getModelInfo();
     } on DioException catch (e) {
       throw _handleDioError(e);
     } catch (e) {
@@ -72,7 +82,7 @@ class ScreeningRepository {
     Map<String, dynamic>? metadata,
   }) async {
     try {
-      return await remoteDataSource.createScreeningSession(
+      return await _requireRemoteDataSource().createScreeningSession(
         participantId: participantId,
         metadata: metadata,
       );
@@ -92,7 +102,7 @@ class ScreeningRepository {
     Map<String, dynamic>? metadata,
   }) async {
     try {
-      return await remoteDataSource.executeScreening(
+      return await _requireRemoteDataSource().executeScreening(
         screeningId: screeningId,
         textFeatures: textFeatures,
         audioFeatures: audioFeatures,
@@ -109,7 +119,7 @@ class ScreeningRepository {
   /// Ambil detail skrining tersimpan
   Future<ScreeningResponse> getScreeningDetail(String screeningId) async {
     try {
-      return await remoteDataSource.getScreeningDetail(screeningId);
+      return await _requireRemoteDataSource().getScreeningDetail(screeningId);
     } on DioException catch (e) {
       throw _handleDioError(e);
     } catch (e) {
@@ -125,7 +135,7 @@ class ScreeningRepository {
     String? status,
   }) async {
     try {
-      return await remoteDataSource.getScreeningHistory(
+      return await _requireRemoteDataSource().getScreeningHistory(
         skip: skip,
         limit: limit,
         participantId: participantId,

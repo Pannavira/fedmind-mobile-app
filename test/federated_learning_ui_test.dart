@@ -1,4 +1,9 @@
+import 'dart:io';
+
 import 'package:fedmind_mobile_app/core/network/api_client.dart';
+import 'package:fedmind_mobile_app/core/services/fl_client_state_store.dart';
+import 'package:fedmind_mobile_app/core/services/fl_device_platform_service.dart';
+import 'package:fedmind_mobile_app/core/services/fl_model_storage_service.dart';
 import 'package:fedmind_mobile_app/core/services/local_inference_service.dart';
 import 'package:fedmind_mobile_app/data/datasources/screening_remote_datasource.dart';
 import 'package:fedmind_mobile_app/data/models/federated_learning_models.dart';
@@ -12,6 +17,7 @@ import 'package:fedmind_mobile_app/presentation/screens/system/system_info_scree
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _FakeLocalInferenceService extends LocalInferenceService {
   @override
@@ -154,6 +160,166 @@ void main() {
         lessThan(flProvider.roundHistory.first.maeBefore),
       );
     });
+
+    test('enforces wifiOnly and chargingOnly device guardrails before training', () async {
+      bool isWifi = false;
+      bool isCharging = false;
+      final repo = _FakeProductionFlRepo();
+      final flProvider = FederatedLearningProvider(
+        repository: repo,
+        initialConfig: const FlClientConfig(
+          serverUrl: 'https://fl.fedmind.app',
+          nodeId: 'clinic-01',
+          clientToken: 'fmc_token',
+          minVerifiedSamples: 2,
+          wifiOnly: true,
+          chargingOnly: true,
+          usePreviewSimulation: false,
+        ),
+        devicePlatformService: FlDevicePlatformService.inMemory(
+          onGetConstraints: () async => FlDeviceConstraints(
+            isWifi: isWifi,
+            isCharging: isCharging,
+            platformSupported: true,
+          ),
+        ),
+      );
+
+      expect(await flProvider.testServerConnection(), isTrue);
+
+      // Blocked by wifiOnly
+      expect(
+        await flProvider.runLocalTrainingAndSync(overrideSampleCount: 4),
+        isFalse,
+      );
+      expect(flProvider.errorMessage, contains('Wi-Fi'));
+      expect(repo.executeCalls, equals(0));
+
+      // Wi-Fi connected, still blocked by chargingOnly
+      isWifi = true;
+      expect(
+        await flProvider.runLocalTrainingAndSync(overrideSampleCount: 4),
+        isFalse,
+      );
+      expect(flProvider.errorMessage, contains('Mengisi Daya'));
+      expect(repo.executeCalls, equals(0));
+
+      // Both satisfied -> executes & does NOT prematurely bump activeRound on submitted_waiting
+      isCharging = true;
+      expect(
+        await flProvider.runLocalTrainingAndSync(overrideSampleCount: 4),
+        isTrue,
+      );
+      expect(repo.executeCalls, equals(1));
+      expect(flProvider.modelInfo.activeRound, equals(0));
+      expect(flProvider.roundHistory.first.status, equals('submitted_waiting'));
+
+      // pullGlobalModelUpdate activates Round 2 from server
+      repo.latestPullBundleRound = 2;
+      expect(await flProvider.pullGlobalModelUpdate(), isTrue);
+      expect(flProvider.modelInfo.activeRound, equals(2));
+      expect(flProvider.modelInfo.modelVersion, equals('fedmind-edge-r0002'));
+    });
+
+    test('hydrates persisted config, Keystore token, round history, and active bundle across restart', () async {
+      sqfliteFfiInit();
+      final db = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: FlClientStateStore.databaseVersion,
+          onCreate: FlClientStateStore.onCreate,
+        ),
+      );
+      final tmpDir = await Directory.systemTemp.createTemp('fedmind_prov_');
+      addTearDown(() async {
+        await db.close();
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      });
+
+      final stateStore = FlClientStateStore(initialDatabase: db);
+      String? keystoreToken;
+      final platformSvc = FlDevicePlatformService.inMemory(
+        onSaveToken: (t) async => keystoreToken = t,
+        onReadToken: () async => keystoreToken,
+        onDeleteToken: () async => keystoreToken = null,
+      );
+
+      // Session 1: save identity + token + history
+      final session1 = FederatedLearningProvider(
+        repository: _FakeProductionFlRepo(),
+        stateStore: stateStore,
+        devicePlatformService: platformSvc,
+      );
+      await session1.initialize();
+      expect(session1.config.nodeId, startsWith('CLINIC-'));
+
+      await session1.updateServerIdentity(
+        serverUrl: 'https://fl.fedmind.app',
+        nodeId: 'clinic-bandung-01',
+        clinicLabel: 'RS Bandung',
+        clientToken: 'fmc_keystore_secret',
+      );
+      await stateStore.appendRoundHistory(
+        FlRoundHistoryItem(
+          roundNumber: 3,
+          completedAt: DateTime.utc(2026, 12, 12, 12, 0),
+          samplesUsed: 10,
+          localEpochs: 3,
+          maeBefore: 2.8,
+          maeAfter: 2.0,
+          deltaPayloadKb: 324.0,
+          dpApplied: true,
+          isSimulated: false,
+          status: 'aggregated_synced',
+          activatedGlobalRound: 3,
+        ),
+      );
+
+      // Session 2: simulate cold restart with active bundle on disk
+      final r3Dir = Directory('${tmpDir.path}/fl_models/round_0003')
+        ..createSync(recursive: true);
+      for (final f in FlModelStorageService.requiredInferenceArtifacts) {
+        File('${r3Dir.path}/$f').writeAsStringSync('{}');
+      }
+      final bundle = FlActiveModelBundle(
+        roundId: 3,
+        modelVersion: 'fedmind-edge-r0003',
+        clientOnnxPath: '${r3Dir.path}/fedmind_edge_client.onnx',
+        regressorOnnxPath: '${r3Dir.path}/fedmind_edge_regressor.onnx',
+        xaiBaselinePath: '${r3Dir.path}/xai_baseline_edge.json',
+        normStatsPath: '${r3Dir.path}/train_norm_stats_edge.json',
+        downloadedAt: DateTime.utc(2026, 12, 12, 12, 1),
+      );
+      File('${tmpDir.path}/fl_models/active_round.json')
+          .writeAsStringSync(
+        '{"round_id":3,"model_version":"fedmind-edge-r0003",'
+        '"client_onnx_path":"${bundle.clientOnnxPath.replaceAll('\\', '\\\\')}",'
+        '"regressor_onnx_path":"${bundle.regressorOnnxPath.replaceAll('\\', '\\\\')}",'
+        '"xai_baseline_path":"${bundle.xaiBaselinePath.replaceAll('\\', '\\\\')}",'
+        '"norm_stats_path":"${bundle.normStatsPath.replaceAll('\\', '\\\\')}",'
+        '"downloaded_at":"2026-12-12T12:01:00Z"}',
+      );
+
+      final modelStorage = FlModelStorageService(
+        baseDirectoryProvider: () async => tmpDir,
+      );
+      final session2 = FederatedLearningProvider(
+        repository: _FakeProductionFlRepo(),
+        stateStore: stateStore,
+        modelStorage: modelStorage,
+        devicePlatformService: platformSvc,
+      );
+      await session2.initialize();
+
+      expect(session2.config.serverUrl, equals('https://fl.fedmind.app'));
+      expect(session2.config.nodeId, equals('clinic-bandung-01'));
+      expect(session2.config.clinicLabel, equals('RS Bandung'));
+      expect(session2.config.clientToken, equals('fmc_keystore_secret'));
+      expect(session2.roundHistory.length, equals(1));
+      expect(session2.roundHistory.first.roundNumber, equals(3));
+      expect(session2.modelInfo.activeRound, equals(3));
+      expect(session2.modelInfo.modelVersion, equals('fedmind-edge-r0003'));
+    });
   });
 
   group('FederatedLearningHubScreen widget tests', () {
@@ -243,4 +409,69 @@ void main() {
       expect(find.text('Ronde #1'), findsOneWidget);
     });
   });
+}
+
+class _FakeProductionFlRepo implements FederatedLearningRepository {
+  int executeCalls = 0;
+  int latestPullBundleRound = 1;
+
+  @override
+  Future<FlServerHealthResult> checkServerConnection(FlClientConfig config) async {
+    return const FlServerHealthResult(
+      reachable: true,
+      isSimulated: false,
+      latencyMs: 25,
+      currentGlobalRound: 0,
+      serverVersion: 'fedmind-edge-r0000',
+      aggregationStrategy: 'FedAvg',
+      connectedClients: 2,
+      authVerified: true,
+      message: 'Connected',
+    );
+  }
+
+  @override
+  Future<FlServerHealthResult> fetchAvailableRound(FlClientConfig config) =>
+      checkServerConnection(config);
+
+  @override
+  Future<FlRoundHistoryItem> executeClientRound({
+    required FlClientConfig config,
+    required int targetRound,
+    required int sampleCount,
+    required double baselineMae,
+    required void Function(FlTrainingProgress progress) onProgress,
+  }) async {
+    executeCalls++;
+    return FlRoundHistoryItem(
+      roundNumber: targetRound,
+      completedAt: DateTime.now().toUtc(),
+      samplesUsed: sampleCount,
+      localEpochs: config.localEpochs,
+      maeBefore: baselineMae,
+      maeAfter: baselineMae - 0.5,
+      deltaPayloadKb: 324.0,
+      dpApplied: config.differentialPrivacyEnabled,
+      isSimulated: false,
+      status: 'submitted_waiting',
+      activatedGlobalRound: null,
+    );
+  }
+
+  @override
+  Future<FlActiveModelBundle?> pullLatestGlobalModel(
+    FlClientConfig config, {
+    void Function(FlTrainingProgress progress)? onProgress,
+  }) async {
+    return FlActiveModelBundle(
+      roundId: latestPullBundleRound,
+      modelVersion:
+          'fedmind-edge-r${latestPullBundleRound.toString().padLeft(4, '0')}',
+      clientOnnxPath: 'client.onnx',
+      regressorOnnxPath: 'reg.onnx',
+      xaiBaselinePath: 'xai.json',
+      normStatsPath: 'norm.json',
+      downloadedAt: DateTime.now().toUtc(),
+    );
+  }
 }

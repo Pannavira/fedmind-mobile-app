@@ -1,6 +1,9 @@
 package com.fedmind.fedmind_mobile_app
 
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaCodec
@@ -40,17 +43,35 @@ import kotlin.math.sqrt
 class MainActivity : FlutterActivity() {
     private val channelName = "com.fedmind.edge/multimodal_extractor"
     private val audioChannelName = "com.fedmind.edge/audio_player"
+    private val flGuardChannelName = "com.fedmind.edge/fl_device_guard"
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var methodChannel: MethodChannel? = null
     private var audioChannel: MethodChannel? = null
+    private var flGuardChannel: MethodChannel? = null
     private var micSession: MicSession? = null
     private var audioPlayer: ClinicalAudioPlayer? = null
+    private var pendingDeviceCredentialResult: MethodChannel.Result? = null
+
+    companion object {
+        private const val REQ_CONFIRM_DEVICE_CREDENTIAL = 9411
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_CONFIRM_DEVICE_CREDENTIAL) {
+            val pending = pendingDeviceCredentialResult
+            pendingDeviceCredentialResult = null
+            pending?.success(resultCode == RESULT_OK)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -64,6 +85,137 @@ class MainActivity : FlutterActivity() {
         }
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         audioChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, audioChannelName)
+        flGuardChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, flGuardChannelName)
+
+        flGuardChannel!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "saveClientToken" -> {
+                    val token = call.argument<String>("token") ?: ""
+                    try {
+                        FlDeviceSecurityHelper.saveClientToken(applicationContext, token)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("KEYSTORE_ERROR", "Failed to save FL token: ${e.message}", null)
+                    }
+                }
+                "readClientToken" -> {
+                    try {
+                        result.success(FlDeviceSecurityHelper.readClientToken(applicationContext))
+                    } catch (e: Exception) {
+                        result.error("KEYSTORE_ERROR", "Failed to read FL token: ${e.message}", null)
+                    }
+                }
+                "deleteClientToken" -> {
+                    try {
+                        FlDeviceSecurityHelper.deleteClientToken(applicationContext)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("KEYSTORE_ERROR", "Failed to delete FL token: ${e.message}", null)
+                    }
+                }
+                "getDeviceConstraints" -> {
+                    try {
+                        result.success(FlDeviceSecurityHelper.getDeviceConstraints(applicationContext))
+                    } catch (e: Exception) {
+                        result.error("DEVICE_INFO_ERROR", "Failed to read device constraints: ${e.message}", null)
+                    }
+                }
+                "encryptPhi" -> {
+                    val plaintext = call.argument<String>("plaintext") ?: ""
+                    executor.execute {
+                        try {
+                            val enc = FlDeviceSecurityHelper.encryptPhi(applicationContext, plaintext)
+                            mainHandler.post { result.success(enc) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("PHI_ENCRYPT_ERROR", "Failed to encrypt PHI: ${e.message}", null)
+                            }
+                        }
+                    }
+                }
+                "decryptPhi" -> {
+                    val stored = call.argument<String>("stored") ?: ""
+                    executor.execute {
+                        try {
+                            val dec = FlDeviceSecurityHelper.decryptPhi(applicationContext, stored)
+                            mainHandler.post { result.success(dec) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("PHI_DECRYPT_ERROR", "Failed to decrypt PHI: ${e.message}", null)
+                            }
+                        }
+                    }
+                }
+                "hasAppPin" -> {
+                    try {
+                        result.success(FlDeviceSecurityHelper.hasAppPin(applicationContext))
+                    } catch (e: Exception) {
+                        result.error("PIN_ERROR", "Failed to check PIN status: ${e.message}", null)
+                    }
+                }
+                "setAppPin" -> {
+                    val pin = call.argument<String>("pin") ?: ""
+                    executor.execute {
+                        try {
+                            val ok = FlDeviceSecurityHelper.setAppPin(applicationContext, pin)
+                            mainHandler.post { result.success(ok) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("PIN_SET_ERROR", e.message ?: "Failed to set PIN", null)
+                            }
+                        }
+                    }
+                }
+                "verifyAppPin" -> {
+                    val pin = call.argument<String>("pin") ?: ""
+                    executor.execute {
+                        try {
+                            val res = FlDeviceSecurityHelper.verifyAppPin(applicationContext, pin)
+                            mainHandler.post { result.success(res) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("PIN_VERIFY_ERROR", "Failed to verify PIN: ${e.message}", null)
+                            }
+                        }
+                    }
+                }
+                "clearAppPin" -> {
+                    try {
+                        FlDeviceSecurityHelper.clearAppPin(applicationContext)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("PIN_CLEAR_ERROR", "Failed to clear PIN: ${e.message}", null)
+                    }
+                }
+                "isDeviceSecure" -> {
+                    result.success(FlDeviceSecurityHelper.isDeviceSecure(applicationContext))
+                }
+                "authenticateDeviceCredential" -> {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    if (km == null || !km.isDeviceSecure) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    if (pendingDeviceCredentialResult != null) {
+                        result.error("AUTH_IN_PROGRESS", "Device credential prompt already active", null)
+                        return@setMethodCallHandler
+                    }
+                    @Suppress("DEPRECATION")
+                    val confirmIntent = km.createConfirmDeviceCredentialIntent(
+                        "Kunci Konsol FedMind",
+                        "Verifikasi identitas klinisi untuk membuka rekam skrining."
+                    )
+                    if (confirmIntent == null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    pendingDeviceCredentialResult = result
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(confirmIntent, REQ_CONFIRM_DEVICE_CREDENTIAL)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         audioChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -122,7 +274,10 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                     "consumeBenchmarkLaunch" -> {
-                        val shouldRun = intent?.getBooleanExtra("run_calibration_benchmark", false) ?: false
+                        val isDebuggable =
+                            (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                        val shouldRun = isDebuggable &&
+                            (intent?.getBooleanExtra("run_calibration_benchmark", false) ?: false)
                         if (shouldRun) {
                             intent?.removeExtra("run_calibration_benchmark")
                         }

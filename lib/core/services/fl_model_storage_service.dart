@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -68,8 +69,12 @@ class FlModelStorageService {
   ];
 
   final Future<Directory> Function()? baseDirectoryProvider;
+  final int keepRecentRounds;
 
-  FlModelStorageService({this.baseDirectoryProvider});
+  FlModelStorageService({
+    this.baseDirectoryProvider,
+    this.keepRecentRounds = 2,
+  });
 
   Future<Directory> _getFlModelsRoot() async {
     final base = baseDirectoryProvider != null
@@ -169,6 +174,7 @@ class FlModelStorageService {
         await pointerFile.delete();
       }
       await tmpPointer.rename(pointerFile.path);
+      await _pruneOldRoundDirectories(root, activeRoundId: roundId);
       return bundle;
     } catch (_) {
       if (await stageDir.exists()) {
@@ -190,6 +196,60 @@ class FlModelStorageService {
       return bundle.filesExistSync() ? bundle : null;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Menghapus direktori ronde FL lama agar penggunaan penyimpanan tidak membengkak.
+  Future<void> _pruneOldRoundDirectories(
+    Directory root, {
+    required int activeRoundId,
+  }) async {
+    try {
+      final entries = await root.list(followLinks: false).toList();
+      final roundRegex = RegExp(r'^round_(\d+)$');
+      final roundEntries = <({int roundId, Directory dir})>[];
+
+      for (final entity in entries) {
+        if (entity is! Directory) continue;
+        final name = p.basename(entity.path);
+        if (name.startsWith('.stage_')) {
+          try {
+            await entity.delete(recursive: true);
+          } on FileSystemException {
+            // Abaikan bila masih terkunci sementara
+          }
+          continue;
+        }
+        final m = roundRegex.firstMatch(name);
+        if (m != null) {
+          final rid = int.tryParse(m.group(1)!);
+          if (rid != null) {
+            roundEntries.add((roundId: rid, dir: entity));
+          }
+        }
+      }
+
+      roundEntries.sort((a, b) => b.roundId.compareTo(a.roundId));
+      final keepIds = <int>{activeRoundId};
+      final extraQuota = max(0, keepRecentRounds - 1);
+      int added = 0;
+      for (final entry in roundEntries) {
+        if (entry.roundId == activeRoundId) continue;
+        if (added >= extraQuota) break;
+        keepIds.add(entry.roundId);
+        added++;
+      }
+
+      for (final entry in roundEntries) {
+        if (keepIds.contains(entry.roundId)) continue;
+        try {
+          await entry.dir.delete(recursive: true);
+        } on FileSystemException {
+          // Abaikan kegagalan pembersihan non-kritis
+        }
+      }
+    } on FileSystemException {
+      // Abaikan kegagalan listing non-kritis
     }
   }
 

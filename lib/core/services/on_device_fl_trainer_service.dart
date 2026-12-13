@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'fl_local_dataset_store.dart';
 
@@ -204,6 +208,7 @@ class OnDeviceFlTrainerService {
     double dpClipNorm = 1.0,
     double dpNoiseMultiplier = 0.5,
     int randomSeed = 42,
+    Random? dpRng,
     FlEpochProgressCallback? onEpochProgress,
   }) async {
     if (samples.isEmpty) {
@@ -302,14 +307,15 @@ class OnDeviceFlTrainerService {
       await Future<void>.delayed(Duration.zero);
     }
 
-    // Terapkan Differential Privacy (clipping delta ΔW + Gaussian noise terkalibrasi) bila aktif
+    // Terapkan Differential Privacy (clipping delta ΔW + Gaussian noise kriptografis) bila aktif
     if (differentialPrivacyEnabled) {
+      final effectiveDpRng = dpRng ?? Random.secure();
       _applyDifferentialPrivacy(
         globalWeights: globalWeights,
         localWeights: w,
         clipNorm: dpClipNorm.clamp(0.1, 20.0),
         noiseMultiplier: dpNoiseMultiplier.clamp(0.0, 5.0),
-        rng: rng,
+        rng: effectiveDpRng,
       );
       final dpMetrics = evaluate(
         weights: w,
@@ -337,6 +343,204 @@ class OnDeviceFlTrainerService {
       epochsCompleted: safeEpochs,
       dpApplied: differentialPrivacyEnabled,
     );
+  }
+
+  /// Menjalankan [trainLocal] di worker [Isolate] terpisah agar UI thread tetap responsif.
+  Future<OnDeviceFlTrainingResult> trainLocalInBackground({
+    required Map<String, Float32List> initialWeights,
+    required List<FlTrainingSample> samples,
+    required Float32List audioBase,
+    required Float32List visualBase,
+    required Float32List textBase,
+    int localEpochs = 3,
+    double learningRate = 5e-4,
+    int batchSize = 8,
+    double weightDecay = 0.01,
+    double fedProxMu = 0.01,
+    bool differentialPrivacyEnabled = false,
+    double dpClipNorm = 1.0,
+    double dpNoiseMultiplier = 0.5,
+    int? shuffleSeed,
+    FlEpochProgressCallback? onEpochProgress,
+  }) async {
+    final effectiveShuffleSeed =
+        shuffleSeed ?? Random.secure().nextInt(0x7fffffff);
+
+    if (kIsWeb) {
+      return trainLocal(
+        initialWeights: initialWeights,
+        samples: samples,
+        audioBase: audioBase,
+        visualBase: visualBase,
+        textBase: textBase,
+        localEpochs: localEpochs,
+        learningRate: learningRate,
+        batchSize: batchSize,
+        weightDecay: weightDecay,
+        fedProxMu: fedProxMu,
+        differentialPrivacyEnabled: differentialPrivacyEnabled,
+        dpClipNorm: dpClipNorm,
+        dpNoiseMultiplier: dpNoiseMultiplier,
+        randomSeed: effectiveShuffleSeed,
+        onEpochProgress: onEpochProgress,
+      );
+    }
+
+    final receivePort = ReceivePort();
+    final completer = Completer<OnDeviceFlTrainingResult>();
+
+    final sampleIds = samples.map((s) => s.screeningId).toList(growable: false);
+    final sampleLatents =
+        samples.map((s) => Float32List.fromList(s.fusedLatents)).toList(growable: false);
+    final sampleTargets =
+        samples.map((s) => s.targetPhq8).toList(growable: false);
+
+    final payload = <String, dynamic>{
+      'sendPort': receivePort.sendPort,
+      'initialWeights': _cloneTensors(initialWeights),
+      'sampleIds': sampleIds,
+      'sampleLatents': sampleLatents,
+      'sampleTargets': sampleTargets,
+      'audioBase': Float32List.fromList(audioBase),
+      'visualBase': Float32List.fromList(visualBase),
+      'textBase': Float32List.fromList(textBase),
+      'localEpochs': localEpochs,
+      'learningRate': learningRate,
+      'batchSize': batchSize,
+      'weightDecay': weightDecay,
+      'fedProxMu': fedProxMu,
+      'differentialPrivacyEnabled': differentialPrivacyEnabled,
+      'dpClipNorm': dpClipNorm,
+      'dpNoiseMultiplier': dpNoiseMultiplier,
+      'shuffleSeed': effectiveShuffleSeed,
+    };
+
+    late final StreamSubscription<dynamic> sub;
+    sub = receivePort.listen((dynamic message) {
+      if (message is Map<String, dynamic>) {
+        final type = message['type'];
+        if (type == 'progress') {
+          onEpochProgress?.call(
+            message['epoch'] as int,
+            message['total'] as int,
+            message['mse'] as double,
+            message['mae'] as double,
+          );
+        } else if (type == 'done') {
+          final rawWeights = message['weights'] as Map<dynamic, dynamic>;
+          final weights = <String, Float32List>{
+            for (final e in rawWeights.entries)
+              e.key.toString(): e.value as Float32List,
+          };
+          if (!completer.isCompleted) {
+            completer.complete(
+              OnDeviceFlTrainingResult(
+                updatedWeights: weights,
+                initialMse: message['initialMse'] as double,
+                finalMse: message['finalMse'] as double,
+                initialMae: message['initialMae'] as double,
+                finalMae: message['finalMae'] as double,
+                deltaL2Norm: message['deltaL2Norm'] as double,
+                payloadSizeKb: message['payloadSizeKb'] as double,
+                samplesUsed: message['samplesUsed'] as int,
+                epochsCompleted: message['epochsCompleted'] as int,
+                dpApplied: message['dpApplied'] as bool,
+              ),
+            );
+          }
+        } else if (type == 'error') {
+          if (!completer.isCompleted) {
+            completer.completeError(
+              StateError(message['message']?.toString() ?? 'Worker training error'),
+            );
+          }
+        }
+      }
+    });
+
+    try {
+      await Isolate.spawn<Map<String, dynamic>>(
+        _isolateTrainEntrypoint,
+        payload,
+        errorsAreFatal: true,
+      );
+      return await completer.future;
+    } finally {
+      await sub.cancel();
+      receivePort.close();
+    }
+  }
+
+  static Future<void> _isolateTrainEntrypoint(
+    Map<String, dynamic> args,
+  ) async {
+    final sendPort = args['sendPort'] as SendPort;
+    try {
+      final rawInit = args['initialWeights'] as Map<dynamic, dynamic>;
+      final initialWeights = <String, Float32List>{
+        for (final e in rawInit.entries)
+          e.key.toString(): e.value as Float32List,
+      };
+      final sampleIds = (args['sampleIds'] as List).cast<String>();
+      final sampleLatents = (args['sampleLatents'] as List).cast<Float32List>();
+      final sampleTargets = (args['sampleTargets'] as List).cast<double>();
+      final samples = List<FlTrainingSample>.generate(
+        sampleIds.length,
+        (i) => FlTrainingSample(
+          screeningId: sampleIds[i],
+          fusedLatents: sampleLatents[i],
+          targetPhq8: sampleTargets[i],
+        ),
+        growable: false,
+      );
+
+      final trainer = OnDeviceFlTrainerService();
+      final result = await trainer.trainLocal(
+        initialWeights: initialWeights,
+        samples: samples,
+        audioBase: args['audioBase'] as Float32List,
+        visualBase: args['visualBase'] as Float32List,
+        textBase: args['textBase'] as Float32List,
+        localEpochs: args['localEpochs'] as int,
+        learningRate: args['learningRate'] as double,
+        batchSize: args['batchSize'] as int,
+        weightDecay: args['weightDecay'] as double,
+        fedProxMu: args['fedProxMu'] as double,
+        differentialPrivacyEnabled: args['differentialPrivacyEnabled'] as bool,
+        dpClipNorm: args['dpClipNorm'] as double,
+        dpNoiseMultiplier: args['dpNoiseMultiplier'] as double,
+        randomSeed: args['shuffleSeed'] as int,
+        dpRng: Random.secure(),
+        onEpochProgress: (epoch, total, mse, mae) {
+          sendPort.send(<String, dynamic>{
+            'type': 'progress',
+            'epoch': epoch,
+            'total': total,
+            'mse': mse,
+            'mae': mae,
+          });
+        },
+      );
+
+      sendPort.send(<String, dynamic>{
+        'type': 'done',
+        'weights': result.updatedWeights,
+        'initialMse': result.initialMse,
+        'finalMse': result.finalMse,
+        'initialMae': result.initialMae,
+        'finalMae': result.finalMae,
+        'deltaL2Norm': result.deltaL2Norm,
+        'payloadSizeKb': result.payloadSizeKb,
+        'samplesUsed': result.samplesUsed,
+        'epochsCompleted': result.epochsCompleted,
+        'dpApplied': result.dpApplied,
+      });
+    } catch (e) {
+      sendPort.send(<String, dynamic>{
+        'type': 'error',
+        'message': e.toString(),
+      });
+    }
   }
 
   static double computeDeltaL2Norm(

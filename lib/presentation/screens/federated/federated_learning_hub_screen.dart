@@ -1,5 +1,5 @@
 import 'package:fl_chart/fl_chart.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kReleaseMode;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -36,7 +36,11 @@ class _FederatedLearningHubScreenState
   FederatedLearningProvider? _fallbackProvider;
   late final TextEditingController _serverUrlCtrl;
   late final TextEditingController _nodeIdCtrl;
+  late final TextEditingController _clinicLabelCtrl;
+  late final TextEditingController _clientTokenCtrl;
   bool _controllersInitialized = false;
+  bool _obscureToken = true;
+  bool _clearStoredTokenRequested = false;
   bool _isSeedingDemo = false;
   int _seedCompleted = 0;
   int _seedTotal = 30;
@@ -46,6 +50,17 @@ class _FederatedLearningHubScreenState
     super.initState();
     _serverUrlCtrl = TextEditingController();
     _nodeIdCtrl = TextEditingController();
+    _clinicLabelCtrl = TextEditingController();
+    _clientTokenCtrl = TextEditingController();
+  }
+
+  void _syncControllersFromConfig(FlClientConfig cfg) {
+    _serverUrlCtrl.text = cfg.serverUrl;
+    _nodeIdCtrl.text = cfg.nodeId;
+    _clinicLabelCtrl.text = cfg.clinicLabel;
+    if (cfg.hasClientToken && _clientTokenCtrl.text.isEmpty) {
+      _clientTokenCtrl.text = cfg.clientToken!;
+    }
   }
 
   @override
@@ -53,9 +68,28 @@ class _FederatedLearningHubScreenState
     super.didChangeDependencies();
     final flProvider = _resolveProvider(listen: false);
     if (!_controllersInitialized) {
-      _serverUrlCtrl.text = flProvider.config.serverUrl;
-      _nodeIdCtrl.text = flProvider.config.nodeId;
+      _syncControllersFromConfig(flProvider.config);
       _controllersInitialized = true;
+      flProvider.initialize().then((_) {
+        if (!mounted) return;
+        final refreshed = flProvider.config;
+        if (_serverUrlCtrl.text.isEmpty ||
+            _serverUrlCtrl.text == const FlClientConfig().serverUrl) {
+          _serverUrlCtrl.text = refreshed.serverUrl;
+        }
+        if (_nodeIdCtrl.text.isEmpty ||
+            _nodeIdCtrl.text == 'CLINIC-NODE-01') {
+          _nodeIdCtrl.text = refreshed.nodeId;
+        }
+        if (_clinicLabelCtrl.text.isEmpty ||
+            _clinicLabelCtrl.text == const FlClientConfig().clinicLabel) {
+          _clinicLabelCtrl.text = refreshed.clinicLabel;
+        }
+        if (_clientTokenCtrl.text.isEmpty && refreshed.hasClientToken) {
+          _clientTokenCtrl.text = refreshed.clientToken!;
+        }
+        setState(() {});
+      });
     }
 
     // Sinkronkan jumlah kasus terverifikasi dari ScreeningProvider bila tersedia
@@ -74,6 +108,8 @@ class _FederatedLearningHubScreenState
   void dispose() {
     _serverUrlCtrl.dispose();
     _nodeIdCtrl.dispose();
+    _clinicLabelCtrl.dispose();
+    _clientTokenCtrl.dispose();
     _fallbackProvider?.dispose();
     super.dispose();
   }
@@ -97,6 +133,9 @@ class _FederatedLearningHubScreenState
         return const Color(0xFF38BDF8);
       case FlConnectionStatus.connecting:
         return const Color(0xFFF59E0B);
+      case FlConnectionStatus.authRequired:
+        return const Color(0xFFF59E0B);
+      case FlConnectionStatus.revoked:
       case FlConnectionStatus.unreachable:
         return const Color(0xFFEF4444);
       case FlConnectionStatus.disconnected:
@@ -107,10 +146,15 @@ class _FederatedLearningHubScreenState
   Future<void> _handleSaveAndTestConnection(
     FederatedLearningProvider flProvider,
   ) async {
-    flProvider.updateServerIdentity(
+    final tokenText = _clientTokenCtrl.text.trim();
+    await flProvider.updateServerIdentity(
       serverUrl: _serverUrlCtrl.text,
       nodeId: _nodeIdCtrl.text,
+      clinicLabel: _clinicLabelCtrl.text,
+      clientToken: tokenText.isNotEmpty ? tokenText : null,
+      clearClientToken: _clearStoredTokenRequested && tokenText.isEmpty,
     );
+    _clearStoredTokenRequested = false;
     final ok = await flProvider.testServerConnection();
     if (!mounted) return;
     final msg = flProvider.lastConnectionMessage ??
@@ -118,6 +162,24 @@ class _FederatedLearningHubScreenState
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg),
+        backgroundColor: ok ? _brandTealDark : const Color(0xFFDC2626),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _handlePullGlobalModel(
+    FederatedLearningProvider flProvider,
+  ) async {
+    final ok = await flProvider.pullGlobalModelUpdate();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? flProvider.progress.statusMessage
+              : (flProvider.errorMessage ?? 'Gagal menarik model global.'),
+        ),
         backgroundColor: ok ? _brandTealDark : const Color(0xFFDC2626),
         duration: const Duration(seconds: 3),
       ),
@@ -212,6 +274,38 @@ class _FederatedLearningHubScreenState
                           onDismiss: flProvider.clearError,
                         ),
                         const SizedBox(height: 16),
+                      ],
+                      if (!config.usePreviewSimulation &&
+                          modelInfo.intakePaused) ...[
+                        _buildStatusNoticeBanner(
+                          icon: Icons.pause_circle_outline_rounded,
+                          bgColor: const Color(0xFFFFFBEB),
+                          borderColor: const Color(0xFFFDE68A),
+                          fgColor: const Color(0xFF92400E),
+                          message:
+                              'Penerimaan pembaruan FL sedang dijeda oleh operator server (intake_paused). Anda masih dapat menarik model global yang sudah diterbitkan.',
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+                      if (!config.usePreviewSimulation &&
+                          (flProvider.connectionStatus ==
+                                  FlConnectionStatus.authRequired ||
+                              flProvider.connectionStatus ==
+                                  FlConnectionStatus.revoked)) ...[
+                        _buildStatusNoticeBanner(
+                          icon: flProvider.connectionStatus ==
+                                  FlConnectionStatus.revoked
+                              ? Icons.block_rounded
+                              : Icons.vpn_key_outlined,
+                          bgColor: const Color(0xFFFEF2F2),
+                          borderColor: const Color(0xFFFECACA),
+                          fgColor: const Color(0xFF991B1B),
+                          message: flProvider.connectionStatus ==
+                                  FlConnectionStatus.revoked
+                              ? 'Perangkat ini telah dicabut oleh administrator server FL. Terbitkan token baru di Konsol Operator.'
+                              : 'Server FL memerlukan Token Perangkat Klinik (fmc_...). Masukkan token dari Konsol Operator lalu tekan Simpan & Uji Koneksi.',
+                        ),
+                        const SizedBox(height: 14),
                       ],
 
                       // SECTION 1: Koneksi Server & Identitas Node
@@ -520,6 +614,41 @@ class _FederatedLearningHubScreenState
     );
   }
 
+  Widget _buildStatusNoticeBanner({
+    required IconData icon,
+    required Color bgColor,
+    required Color borderColor,
+    required Color fgColor,
+    required String message,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: fgColor, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 12,
+                color: fgColor,
+                fontWeight: FontWeight.w600,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildServerConnectionCard({
     required FederatedLearningProvider flProvider,
     required FlClientConfig config,
@@ -527,71 +656,73 @@ class _FederatedLearningHubScreenState
   }) {
     return _buildCard(
       children: [
-        // Banner Mode Preview Klien vs Server Produksi
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: config.usePreviewSimulation
-                ? const Color(0xFFF0F9FF)
-                : const Color(0xFFF0FDFA),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
+        // Banner Mode Preview Klien (hanya tersedia di build non-rilis / debug)
+        if (!kReleaseMode) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
               color: config.usePreviewSimulation
-                  ? const Color(0xFFBAE6FD)
-                  : const Color(0xFF99F6E4),
+                  ? const Color(0xFFF0F9FF)
+                  : const Color(0xFFF0FDFA),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: config.usePreviewSimulation
+                    ? const Color(0xFFBAE6FD)
+                    : const Color(0xFF99F6E4),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  config.usePreviewSimulation
+                      ? Icons.science_outlined
+                      : Icons.cloud_sync_outlined,
+                  color: config.usePreviewSimulation
+                      ? const Color(0xFF0284C7)
+                      : _brandTealDark,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        config.usePreviewSimulation
+                            ? 'Mode Preview Klien (Simulasi Lokal)'
+                            : 'Mode Server Aggregator Langsung (HTTP)',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: _textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        config.usePreviewSimulation
+                            ? 'Aktifkan untuk menguji alur UI & simulasi ronde tanpa server.'
+                            : 'Menghubungi endpoint /fl/health & /fl/clients/register pada URL aggregator.',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: _textSecondary,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: config.usePreviewSimulation,
+                  activeThumbColor: _brandTealDark,
+                  onChanged: flProvider.isBusy
+                      ? null
+                      : (val) => flProvider.setUsePreviewSimulation(val),
+                ),
+              ],
             ),
           ),
-          child: Row(
-            children: [
-              Icon(
-                config.usePreviewSimulation
-                    ? Icons.science_outlined
-                    : Icons.cloud_sync_outlined,
-                color: config.usePreviewSimulation
-                    ? const Color(0xFF0284C7)
-                    : _brandTealDark,
-                size: 20,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      config.usePreviewSimulation
-                          ? 'Mode Preview Klien (Menunggu Server FL)'
-                          : 'Mode Server Aggregator Langsung (HTTP)',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: _textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      config.usePreviewSimulation
-                          ? 'Aktifkan untuk menguji alur UI & pelatihan lokal sebelum backend FL siap.'
-                          : 'Menghubungi endpoint /fl/health pada URL aggregator di bawah.',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: _textSecondary,
-                        height: 1.35,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Switch(
-                value: config.usePreviewSimulation,
-                activeThumbColor: _brandTealDark,
-                onChanged: flProvider.isBusy
-                    ? null
-                    : (val) => flProvider.setUsePreviewSimulation(val),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 16),
+        ],
 
         const Text(
           'URL Aggregator Server FL',
@@ -608,7 +739,9 @@ class _FederatedLearningHubScreenState
           keyboardType: TextInputType.url,
           style: const TextStyle(fontSize: 13, color: _textPrimary),
           decoration: InputDecoration(
-            hintText: 'https://fl-aggregator.klinik.id atau http://10.0.2.2:8000',
+            hintText: kReleaseMode
+                ? 'https://fl.fedmind.app'
+                : 'https://fl.fedmind.app atau http://10.0.2.2:8000',
             hintStyle: const TextStyle(fontSize: 12, color: _textMuted),
             prefixIcon: const Icon(
               Icons.dns_outlined,
@@ -651,12 +784,165 @@ class _FederatedLearningHubScreenState
           enabled: !flProvider.isBusy,
           style: const TextStyle(fontSize: 13, color: _textPrimary),
           decoration: InputDecoration(
-            hintText: 'CLINIC-NODE-01',
+            hintText: 'clinic-jakarta-01',
             hintStyle: const TextStyle(fontSize: 12, color: _textMuted),
             prefixIcon: const Icon(
               Icons.badge_outlined,
               size: 18,
               color: _brandTealDark,
+            ),
+            filled: true,
+            fillColor: const Color(0xFFF8FAFC),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: _cardBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: _cardBorder),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: _brandTealDark, width: 1.4),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        const Text(
+          'Label Klinik',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: _textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _clinicLabelCtrl,
+          enabled: !flProvider.isBusy,
+          style: const TextStyle(fontSize: 13, color: _textPrimary),
+          decoration: InputDecoration(
+            hintText: 'Klinik Psikologi Edge Node',
+            hintStyle: const TextStyle(fontSize: 12, color: _textMuted),
+            prefixIcon: const Icon(
+              Icons.local_hospital_outlined,
+              size: 18,
+              color: _brandTealDark,
+            ),
+            filled: true,
+            fillColor: const Color(0xFFF8FAFC),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: _cardBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: _cardBorder),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: _brandTealDark, width: 1.4),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Expanded(
+              child: Text(
+                'Token Perangkat Klinik (Keystore)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: _textPrimary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: config.hasClientToken
+                    ? const Color(0xFFECFDF5)
+                    : const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                config.hasClientToken ? 'Tersimpan Aman' : 'Belum Diisi',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: config.hasClientToken
+                      ? const Color(0xFF059669)
+                      : _textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _clientTokenCtrl,
+          enabled: !flProvider.isBusy,
+          obscureText: _obscureToken,
+          autocorrect: false,
+          enableSuggestions: false,
+          style: const TextStyle(fontSize: 13, color: _textPrimary),
+          decoration: InputDecoration(
+            hintText: 'fmc_... (dari Konsol Operator Server FL)',
+            hintStyle: const TextStyle(fontSize: 12, color: _textMuted),
+            prefixIcon: const Icon(
+              Icons.vpn_key_outlined,
+              size: 18,
+              color: _brandTealDark,
+            ),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: Icon(
+                    _obscureToken
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 18,
+                    color: _textSecondary,
+                  ),
+                  onPressed: () {
+                    setState(() => _obscureToken = !_obscureToken);
+                  },
+                  tooltip: _obscureToken ? 'Tampilkan Token' : 'Sembunyikan Token',
+                ),
+                if (_clientTokenCtrl.text.isNotEmpty || config.hasClientToken)
+                  IconButton(
+                    icon: const Icon(
+                      Icons.clear_rounded,
+                      size: 18,
+                      color: Color(0xFFDC2626),
+                    ),
+                    onPressed: flProvider.isBusy
+                        ? null
+                        : () {
+                            setState(() {
+                              _clientTokenCtrl.clear();
+                              _clearStoredTokenRequested = true;
+                            });
+                          },
+                    tooltip: 'Hapus Token',
+                  ),
+              ],
             ),
             filled: true,
             fillColor: const Color(0xFFF8FAFC),
@@ -985,8 +1271,41 @@ class _FederatedLearningHubScreenState
           ],
         ),
 
+        // Tombol Tarik Model Global terbaru saat server menerbitkan ronde baru
+        if (!config.usePreviewSimulation &&
+            (flProvider.modelInfo.hasNewerRoundAvailable ||
+                flProvider.modelInfo.serverRoundStatus == 'aggregating')) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: flProvider.isBusy
+                  ? null
+                  : () => _handlePullGlobalModel(flProvider),
+              icon: const Icon(Icons.cloud_download_outlined, size: 18),
+              label: Text(
+                flProvider.modelInfo.hasNewerRoundAvailable
+                    ? 'Tarik Model Global Terbaru (Ronde #${flProvider.modelInfo.availableServerRound})'
+                    : 'Periksa & Tarik Hasil Agregasi Server',
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFF0284C7),
+                side: const BorderSide(color: Color(0xFFBAE6FD), width: 1.3),
+                backgroundColor: const Color(0xFFF0F9FF),
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ),
+        ],
+
         // Bantuan uji UI dry-run saat sampel riil belum memenuhi syarat di Mode Preview
-        if (config.usePreviewSimulation && !hasEnough && !flProvider.isBusy) ...[
+        if (!kReleaseMode &&
+            config.usePreviewSimulation &&
+            !hasEnough &&
+            !flProvider.isBusy) ...[
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
@@ -1158,9 +1477,9 @@ class _FederatedLearningHubScreenState
         const Divider(height: 20, color: Color(0xFFF1F5F9)),
         _buildSwitchRow(
           icon: Icons.shield_outlined,
-          title: 'Differential Privacy (DP-SGD)',
+          title: 'Differential Privacy (Clip ΔW + Noise)',
           subtitle:
-              'Terapkan L2 gradient clipping (C=${config.dpClipNorm.toStringAsFixed(1)}) & noise Gaussian sebelum unggah ΔW.',
+              'Terapkan L2 delta clipping (C=${config.dpClipNorm.toStringAsFixed(1)}) & noise Gaussian kriptografis (Random.secure) sebelum unggah ΔW.',
           value: config.differentialPrivacyEnabled,
           onChanged: flProvider.isBusy
               ? null
@@ -1168,52 +1487,105 @@ class _FederatedLearningHubScreenState
         ),
         const Divider(height: 24, color: Color(0xFFF1F5F9)),
 
-        // Local Epochs Selector
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Jumlah Epoch Lokal',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: _textPrimary,
+        // Local Epochs Selector (server-governed when connected in production mode)
+        Builder(
+          builder: (context) {
+            final serverEpochs = flProvider.modelInfo.serverLocalEpochs;
+            final isServerControlled =
+                !config.usePreviewSimulation && serverEpochs != null;
+            final effectiveEpochs =
+                isServerControlled ? serverEpochs : config.localEpochs;
+            final hpParts = <String>[
+              'Dikelola Server: $effectiveEpochs epoch',
+              if (flProvider.modelInfo.serverLearningRate != null)
+                'LR ${flProvider.modelInfo.serverLearningRate!.toStringAsFixed(4)}',
+              if (flProvider.modelInfo.serverBatchSize != null)
+                'Batch ${flProvider.modelInfo.serverBatchSize}',
+              if (flProvider.modelInfo.serverFedProxMu != null)
+                'μ ${flProvider.modelInfo.serverFedProxMu}',
+            ];
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Jumlah Epoch Lokal',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: _textPrimary,
+                            ),
+                          ),
+                          Text(
+                            isServerControlled
+                                ? 'Dikendalikan kebijakan server (nilai lokal dipakai hanya sebagai fallback/preview)'
+                                : 'Iterasi SGD lokal per ronde FedAvg',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: _textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Wrap(
+                      spacing: 6,
+                      children: [1, 3, 5].map((e) {
+                        final selected = effectiveEpochs == e;
+                        return ChoiceChip(
+                          label: Text('$e'),
+                          selected: selected,
+                          selectedColor: _softMintBg,
+                          labelStyle: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: selected ? _brandTealDark : _textSecondary,
+                          ),
+                          side: BorderSide(
+                            color: selected ? _brandTealDark : _cardBorder,
+                          ),
+                          onSelected: (flProvider.isBusy || isServerControlled)
+                              ? null
+                              : (_) => flProvider.setLocalEpochs(e),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+                if (isServerControlled) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0FDFA),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF99F6E4)),
+                    ),
+                    child: Text(
+                      hpParts.join(' • '),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: _brandTealDark,
+                      ),
                     ),
                   ),
-                  Text(
-                    'Iterasi SGD lokal per ronde FedAvg',
-                    style: TextStyle(fontSize: 11, color: _textSecondary),
-                  ),
                 ],
-              ),
-            ),
-            Wrap(
-              spacing: 6,
-              children: [1, 3, 5].map((e) {
-                final selected = config.localEpochs == e;
-                return ChoiceChip(
-                  label: Text('$e'),
-                  selected: selected,
-                  selectedColor: _softMintBg,
-                  labelStyle: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: selected ? _brandTealDark : _textSecondary,
-                  ),
-                  side: BorderSide(
-                    color: selected ? _brandTealDark : _cardBorder,
-                  ),
-                  onSelected: flProvider.isBusy
-                      ? null
-                      : (_) => flProvider.setLocalEpochs(e),
-                );
-              }).toList(),
-            ),
-          ],
+              ],
+            );
+          },
         ),
         const SizedBox(height: 14),
 

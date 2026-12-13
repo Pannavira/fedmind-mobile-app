@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode, visibleForTesting;
 import 'package:flutter/services.dart';
 import '../../data/models/multimodal_inspection_models.dart';
 import 'on_device_mentalbert_service.dart';
@@ -388,7 +388,9 @@ class MultimodalExtractorService {
     if (!nativeSuccess) {
       throw 'Ekstraksi video native gagal: tidak ada frame wajah maupun audio yang terbaca.';
     }
-    debugPrint('[PERF] native extract (frames+audio): ${perfSw.elapsedMilliseconds} ms');
+    if (kDebugMode) {
+      debugPrint('[PERF] native extract (frames+audio): ${perfSw.elapsedMilliseconds} ms');
+    }
 
     // Tentukan durasi video riil (prioritaskan header MP4 mvhd -> metadata native -> timestamp frame terakhir)
     double effectiveDurationSec = mp4HeaderDurationSec ??
@@ -450,7 +452,9 @@ class MultimodalExtractorService {
       sampleRate,
       profile: audioProfile,
     );
-    debugPrint('[PERF] visual+acoustic features done at: ${perfSw.elapsedMilliseconds} ms');
+    if (kDebugMode) {
+      debugPrint('[PERF] visual+acoustic features done at: ${perfSw.elapsedMilliseconds} ms');
+    }
 
     // Tahap 4: On-Device Google STT & Cross-Lingual Translation
     onProgress?.call(
@@ -469,7 +473,9 @@ class MultimodalExtractorService {
       clientTranscript: clientTranscript,
       onProgress: onProgress,
     );
-    debugPrint('[PERF] whisper+translate done at: ${perfSw.elapsedMilliseconds} ms');
+    if (kDebugMode) {
+      debugPrint('[PERF] whisper+translate done at: ${perfSw.elapsedMilliseconds} ms');
+    }
 
     final bool hasExplicitClientText = clientTranscript != null && clientTranscript.trim().isNotEmpty;
     final bool isRealWhisper = whisperResult.isWhisperModel;
@@ -508,12 +514,16 @@ class MultimodalExtractorService {
               await OnDeviceMentalBertService.embedText(textForEncoder);
           usedMentalBertOnnx = true;
           textEmbeddingEngine = 'Multilingual-E5-Small INT4 ONNX (768D)';
-          debugPrint('[mE5] embedding ONNX 768D berhasil (${textForEncoder.length} chars).');
+          if (kDebugMode) {
+            debugPrint('[mE5] embedding ONNX 768D berhasil (${textForEncoder.length} chars).');
+          }
         } catch (e, st) {
           usedLexiconFallback = true;
           textEncoderWarning =
               'Encoder Multilingual-E5 ONNX gagal ($e); sistem beralih sementara ke ekstraktor leksikal 768D.';
-          debugPrint('[mE5] fallback ke leksikon: $e\n$st');
+          if (kDebugMode) {
+            debugPrint('[mE5] fallback ke leksikon: $e\n$st');
+          }
           textFeatures = _computeRealTextFeatures768D(
             clientTranscript: textForEncoder,
             visualSummary: visualResult.summaryStats,
@@ -533,7 +543,9 @@ class MultimodalExtractorService {
     }
 
     onProgress?.call('Ekstraksi fitur video on-device selesai!', 1.0);
-    debugPrint('[PERF] TOTAL: ${perfSw.elapsedMilliseconds} ms');
+    if (kDebugMode) {
+      debugPrint('[PERF] TOTAL: ${perfSw.elapsedMilliseconds} ms');
+    }
 
     final inspectionData = _buildRealInspectionData(
       participantId: participantId,

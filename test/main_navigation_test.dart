@@ -115,7 +115,7 @@ void main() {
     expect(find.text('Settings'), findsOneWidget);
 
     // Initial state harus berada di Beranda
-    expect(find.text('FEDMIND Prototype 1'), findsOneWidget);
+    expect(find.text('FED-MIND Clinical'), findsOneWidget);
 
     // 1. Pindah ke Tab Simulasi (samping Home)
     await tester.tap(find.text('Simulasi'));
@@ -158,7 +158,7 @@ void main() {
     await tester.tap(find.text('Home'));
     await tester.pumpAndSettle();
 
-    expect(find.text('FEDMIND Prototype 1'), findsOneWidget);
+    expect(find.text('FED-MIND Clinical'), findsOneWidget);
   });
 
   testWidgets(
@@ -213,7 +213,7 @@ void main() {
     await dismissDisclaimerIfPresent(tester);
 
     // Pastikan berada di Beranda
-    expect(find.text('FEDMIND Prototype 1'), findsOneWidget);
+    expect(find.text('FED-MIND Clinical'), findsOneWidget);
 
     // Verifikasi shortcut "Uji Kasus Standar" sudah dihapus dari Home
     expect(find.text('Uji Kasus Standar (Golden Case P600)'), findsNothing);

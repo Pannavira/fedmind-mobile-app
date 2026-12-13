@@ -306,9 +306,11 @@ class ScreeningProvider extends ChangeNotifier {
             videoPath: inspectionData?.videoPath,
           );
         } catch (e) {
-          debugPrint(
-            '[SCREENING_PROVIDER] Warning: Failed to persist screening to SQLite: $e',
-          );
+          if (kDebugMode) {
+            debugPrint(
+              '[SCREENING_PROVIDER] Warning: Failed to persist screening to SQLite: $e',
+            );
+          }
         }
 
         // Simpan vektor laten 384D secara terpisah ke penyimpanan FL lokal (non-simulasi)
@@ -331,9 +333,11 @@ class ScreeningProvider extends ChangeNotifier {
               isSimulation: false,
             );
           } catch (e) {
-            debugPrint(
-              '[SCREENING_PROVIDER] Warning: Failed to persist FL latents: $e',
-            );
+            if (kDebugMode) {
+              debugPrint(
+                '[SCREENING_PROVIDER] Warning: Failed to persist FL latents: $e',
+              );
+            }
           }
         }
 
@@ -402,9 +406,11 @@ class ScreeningProvider extends ChangeNotifier {
             includeInFl: !isArtifact && verification.includeInFlTraining,
           );
         } catch (e) {
-          debugPrint(
-            '[SCREENING_PROVIDER] Warning: Failed to attach FL clinical label: $e',
-          );
+          if (kDebugMode) {
+            debugPrint(
+              '[SCREENING_PROVIDER] Warning: Failed to attach FL clinical label: $e',
+            );
+          }
         }
       }
 
@@ -470,7 +476,9 @@ class ScreeningProvider extends ChangeNotifier {
         ..addAll(items);
       _totalHistory = await repository.getLocalScreeningTotalCount();
     } catch (e) {
-      debugPrint('[SCREENING_PROVIDER] Error fetching local history: $e');
+      if (kDebugMode) {
+        debugPrint('[SCREENING_PROVIDER] Error fetching local history: $e');
+      }
     } finally {
       _isLoadingHistory = false;
       notifyListeners();
@@ -605,7 +613,9 @@ class ScreeningProvider extends ChangeNotifier {
   }) async {
     final items = await repository.getLocalScreeningHistory(limit: 100);
     final results = <CalibrationBenchmarkEntry>[];
-    debugPrint('[CALIB_BENCHMARK] START total_records=${items.length}');
+    if (kDebugMode) {
+      debugPrint('[CALIB_BENCHMARK] START total_records=${items.length}');
+    }
 
     for (int i = 0; i < items.length; i++) {
       final item = items[i];
@@ -630,9 +640,11 @@ class ScreeningProvider extends ChangeNotifier {
       );
 
       if (savedVideoPath == null || !await File(savedVideoPath).exists()) {
-        debugPrint(
-          '[CALIB_BENCHMARK] #${i + 1} id=${item.screeningId} pid=${item.participantId} SKIP=missing_video',
-        );
+        if (kDebugMode) {
+          debugPrint(
+            '[CALIB_BENCHMARK] #${i + 1} id=${item.screeningId} pid=${item.participantId} SKIP=missing_video',
+          );
+        }
         results.add(
           CalibrationBenchmarkEntry(
             screeningId: item.screeningId,
@@ -697,15 +709,17 @@ class ScreeningProvider extends ChangeNotifier {
           coalitions: repository.localInferenceService.lastCoalitionScores,
         );
 
-        debugPrint(
-          '[CALIB_BENCHMARK] #${i + 1} id=${item.screeningId} pid=${item.participantId} '
-          'created=${item.createdAt} dur=${calFeat.inspectionData.videoDurationSec.toStringAsFixed(1)}s '
-          'txtChars=${transcriptText.length} hasWav=$hasSidecarWav '
-          'faces=${calFeat.facesDetected}/${calFeat.framesAnalyzed} samples=${calFeat.audioSamplesAnalyzed}',
-        );
-        debugPrint('[CALIB_BENCHMARK]   SAVED  ${savedSnap.toLogSummary()}');
-        debugPrint('[CALIB_BENCHMARK]   LEGACY ${legSnap.toLogSummary()}');
-        debugPrint('[CALIB_BENCHMARK]   CALIB  ${calSnap.toLogSummary()}');
+        if (kDebugMode) {
+          debugPrint(
+            '[CALIB_BENCHMARK] #${i + 1} id=${item.screeningId} pid=${item.participantId} '
+            'created=${item.createdAt} dur=${calFeat.inspectionData.videoDurationSec.toStringAsFixed(1)}s '
+            'txtChars=${transcriptText.length} hasWav=$hasSidecarWav '
+            'faces=${calFeat.facesDetected}/${calFeat.framesAnalyzed} samples=${calFeat.audioSamplesAnalyzed}',
+          );
+          debugPrint('[CALIB_BENCHMARK]   SAVED  ${savedSnap.toLogSummary()}');
+          debugPrint('[CALIB_BENCHMARK]   LEGACY ${legSnap.toLogSummary()}');
+          debugPrint('[CALIB_BENCHMARK]   CALIB  ${calSnap.toLogSummary()}');
+        }
 
         results.add(
           CalibrationBenchmarkEntry(
@@ -723,9 +737,11 @@ class ScreeningProvider extends ChangeNotifier {
           ),
         );
       } catch (e) {
-        debugPrint(
-          '[CALIB_BENCHMARK] #${i + 1} id=${item.screeningId} ERROR=$e',
-        );
+        if (kDebugMode) {
+          debugPrint(
+            '[CALIB_BENCHMARK] #${i + 1} id=${item.screeningId} ERROR=$e',
+          );
+        }
         results.add(
           CalibrationBenchmarkEntry(
             screeningId: item.screeningId,
@@ -740,7 +756,9 @@ class ScreeningProvider extends ChangeNotifier {
       }
     }
 
-    debugPrint('[CALIB_BENCHMARK] DONE evaluated=${results.length}');
+    if (kDebugMode) {
+      debugPrint('[CALIB_BENCHMARK] DONE evaluated=${results.length}');
+    }
     return results;
   }
 }
